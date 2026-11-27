@@ -1,4 +1,4 @@
--- Standalone REFramework mod: Invincible Grace AI Partner for Resident Evil Requiem (Leon Must Die)
+-- Standalone REFramework mod: AI Partner (Grace & Leon) for Resident Evil Requiem (Campaign & Leon Must Die)
 -- Independent of re9coop_main.lua; safe to drop into reframework/autorun/.
 
 local TAG = "[GracePartner] "
@@ -6,27 +6,31 @@ local CFG_PATH = "grace_partner_lmd.json"
 
 local cfg = {
     enabled = true,
-    only_lmd = true,           -- only spawn in Leon Must Die (OneSideL) mode when true
-    invincible = true,         -- toggle off to give Grace real HP and allow death
-    max_hp = 1000,             -- Grace max HP when invincibility is disabled
+    mode_scope = 1,            -- 1 = Campaign + Leon Must Die, 2 = Only Leon Must Die, 3 = Only Campaign
+    partner_mode = 1,          -- 1 = Auto (Grace with Leon / Leon with Grace), 2 = Always Grace, 3 = Always Leon
+    stealth_assist = true,     -- In Campaign stealth, hold fire until enemy is alerted or very close
+    invincible = true,         -- toggle off to give partner real HP and allow knockdown/death
+    max_hp = 1000,             -- Partner max HP when invincibility is disabled
     lmd_stage = 1,             -- default LMD chapter for Launch LMD button
-    show_tag = true,           -- draw "Grace" name & HP world tag
-    use_motion = true,         -- play 2-layer native RE9 Handgun10M/10H & Damage animations
-    sound_fx = true,           -- play gunshot audio at Grace's position
+    show_tag = true,           -- draw partner name & HP world tag
+    use_motion = true,         -- play 2-layer native RE9 Handgun, Melee & Damage animations
+    sound_fx = true,           -- play gunshot/combat audio at partner's position
     los_check = true,          -- require line-of-sight raycast before shooting
-    zombie_aggro = true,       -- allow nearby zombies to target and chase Grace
-    zombies_can_grab = true,   -- zombies can lunge/grab Grace (she survives & shoves off)
+    melee_enabled = true,      -- close-range knife/hatchet/shove & stagger finishers
+    zombie_aggro = true,       -- allow nearby zombies to target and chase partner
+    zombies_can_grab = true,   -- zombies can lunge/grab partner
     costume = 1,               -- 1 = Default (00), 2 = Alt (01), 3 = Alt (02)
-    leash_radius = 12.0,       -- max autonomous roam distance ahead/around Leon (metres)
-    lead_distance = 4.2,       -- preferred scout offset ahead of Leon when exploring (metres)
-    teleport_dist = 24.0,      -- emergency warp distance if Grace gets separated cleanly
+    leash_radius = 12.0,       -- max autonomous roam distance ahead/around player (metres)
+    lead_distance = 4.2,       -- preferred scout offset ahead of player when exploring (metres)
+    teleport_dist = 24.0,      -- emergency warp distance if partner gets separated
     move_speed = 4.9,          -- max run speed (m/s)
     engage_range = 18.0,       -- max enemy targeting distance (metres)
-    fire_interval = 0.72,      -- seconds between shots
+    fire_interval = 0.72,      -- seconds between burst pauses
     clip_size = 12,            -- shots before tactical reload animation
-    shot_damage = 185,         -- HitPoint damage per shot
+    shot_damage = 185,         -- HitPoint damage per handgun shot
     reaction_damage = 95,      -- HitPoint stagger/reaction damage per shot
-    combat_enabled = true,     -- whether Grace aims & shoots enemies
+    melee_damage = 340,        -- HitPoint damage on melee slash / stagger finisher
+    combat_enabled = true,     -- whether partner aims, shoots & performs melee
 }
 
 local function load_cfg()
@@ -75,52 +79,87 @@ local TYPE_STRAND_DYN = sdk.typeof("via.dynamics.GpuStrandsDynamics")
 local TYPE_STRAND_BIND = sdk.typeof("app.MontageStrandsDynamicsBinder")
 local T_GO_REF = sdk.find_type_definition("via.GameObjectRef")
 
-local GRACE_SKEL = "Character/ch/ch02/ch02.refskel"
-local GRACE_JMAP = "GameAssets/Character/CharacterPrefab/cp_A1/cp_A100/JointMap/cp_A1JointMap.jmap"
-local GRACE_MOTBANK = "Animation/ch/ch02/ch0200/motbank/ch0200.motbank"
 local LIGHT_RIG_PFB = "AppSystem/Character/CharacterPrefab/PlayerCommon/Prefab/PlayerFlashLightPoolObject.pfb"
-local WEAPON_PFB = "GameAssets/Weapon/Prefab/arm0400.pfb"
 
--- Native ch0200.motbank animation IDs:
--- BankType 1, BankID 0 = ch0200_Handgun10M.motlist (lower + full-body handgun locomotion)
+-------------------------------------------------------------------------------------------------
+-- Character Profiles (Grace ch0200 & Leon ch0100)
+-------------------------------------------------------------------------------------------------
+local PROFILES = {
+    grace = {
+        key = "grace",
+        label = "Grace",
+        model_id = "0200",
+        ch_dir = "ch02",
+        skel = "Character/ch/ch02/ch02.refskel",
+        jmap = "GameAssets/Character/CharacterPrefab/cp_A1/cp_A100/JointMap/cp_A1JointMap.jmap",
+        motbank = "Animation/ch/ch02/ch0200/motbank/ch0200.motbank",
+        slots = { "01", "02", "09", "10", "14", "21", "40", "50" },
+        handgun_pfb = "GameAssets/Weapon/Prefab/arm0400.pfb",
+        melee_pfb = "GameAssets/Weapon/Prefab/arm0303.pfb", -- wp4007 Grace combat knife
+        melee_bt = 5,            -- ch0200_Knife00H
+        melee_b = 100,
+        melee_slash = 1000,      -- Combo1_Attack (190f)
+        melee_finish = 1103,     -- Hold_Pierce (275f)
+        melee_push = 170,        -- bt=0, b=2 Body_Push_L (190f)
+        dmg_grab = 165,          -- ch0200_Damage_0165_GM_Large_F
+    },
+    leon = {
+        key = "leon",
+        label = "Leon",
+        model_id = "0100",
+        ch_dir = "ch01",
+        skel = "Character/ch/ch01/ch01.refskel",
+        jmap = "GameAssets/Character/CharacterPrefab/cp_A0/cp_A000/JointMap/cp_A0JointMap.jmap",
+        motbank = "Animation/ch/ch01/ch0100/motbank/ch0100.motbank",
+        slots = { "01", "02", "09", "10", "20", "21", "40", "41", "43", "44", "45", "50" },
+        handgun_pfb = "GameAssets/Weapon/Prefab/arm0007.pfb", -- wp0111 Leon handgun
+        melee_pfb = "GameAssets/Weapon/Prefab/arm0300.pfb",   -- wp4000 Leon tactical hatchet
+        melee_bt = 6,            -- ch0100_Axe00H
+        melee_b = 100,
+        melee_slash = 1010,      -- Combo1_Attack_F (288f)
+        melee_finish = 1040,     -- Combo1_Attack_Hit_Finish (331f)
+        melee_push = 1400,       -- bt=6, b=100 Spatack_Start spin/kick finisher (or b=2 170)
+        dmg_grab = 155,          -- ch0100_Damage_0155_Body_Large_F
+    },
+}
+
+-- Shared motion IDs across ch0200 & ch0100 (verified identical in both motbanks)
 local BT_HANDGUN = 1
 local BANK_HG_MOVE = 0
-local MOT_HG_IDLE_CAUTION = 0   -- Idle_caution (630f)
-local MOT_HG_COMBAT_IDLE = 6    -- Combat_Idle_Loop
-local MOT_HG_WALK_B = 2200      -- walk_strafeF_B_Loop (59f)
-local MOT_HG_WALK_R = 2201      -- walk_strafeF_R_Loop (59f)
-local MOT_HG_WALK_F = 2202      -- walk_strafeF_F_Loop (59f)
-local MOT_HG_WALK_L = 2203      -- walk_strafeF_L_Loop (59f)
-local MOT_HG_RUN_RB = 5100      -- run_RB_Loop (94f)
-local MOT_HG_RUN_R = 5101       -- run_R_Loop (94f)
-local MOT_HG_RUN_F = 5102       -- run_F_Loop (94f)
-local MOT_HG_RUN_L = 5103       -- run_L_Loop (91f)
-local MOT_HG_RUN_LB = 5104      -- run_LB_Loop (91f)
+local MOT_HG_IDLE_CAUTION = 0
+local MOT_HG_COMBAT_IDLE = 6
+local MOT_HG_WALK_B = 2200
+local MOT_HG_WALK_R = 2201
+local MOT_HG_WALK_F = 2202
+local MOT_HG_WALK_L = 2203
+local MOT_HG_RUN_RB = 5100
+local MOT_HG_RUN_R = 5101
+local MOT_HG_RUN_F = 5102
+local MOT_HG_RUN_L = 5103
+local MOT_HG_RUN_LB = 5104
 
--- BankType 1, BankID 100 = ch0200_Handgun10H.motlist (upper-body JointMaskID = 201)
 local BANK_HG_UPPER = 100
 local MASK_UPPER_BODY = 201
-local MOT_HGU_HOLD_START = 140  -- Hold_Start_L0 (30f)
-local MOT_HGU_HOLD_LOOP = 160   -- Hold_Loop (317f)
-local MOT_HGU_HOLD_END = 161    -- Hold_End (169f)
-local MOT_HGU_SHOOT = 1100      -- Shoot (30f)
-local MOT_HGU_RELOAD = 1200     -- Reload (290f)
-local MOT_HGU_HOLSTER_TO_MOVE = 1301 -- HolsterToMove (51f)
+local MOT_HGU_HOLD_START = 140
+local MOT_HGU_HOLD_LOOP = 160
+local MOT_HGU_HOLD_END = 161
+local MOT_HGU_SHOOT = 1100
+local MOT_HGU_RELOAD = 1200
 
--- BankType 0, BankID 2 = ch0200_Damage.motlist (hit reactions, grapple break-free & down/death)
 local BT_DAMAGE = 0
 local BANK_DAMAGE = 2
-local MOT_DMG_HEAD_F = 0        -- Head_Small_F (166f)
-local MOT_DMG_MED_F = 150       -- Body_Medium_F (214f)
-local MOT_DMG_GRAB_F = 165      -- GM_Large_F (252f)
-local MOT_DMG_BLOW_START = 270  -- BlowAway_Start_F (45f)
-local MOT_DMG_BLOW_LOOP = 271   -- BlowAway_Loop_F (240f)
-local MOT_DMG_GRAPPLE_CANCEL = 325 -- Grappring_Cancell_F (181f)
+local MOT_DMG_HEAD_F = 0
+local MOT_DMG_MED_F = 150
+local MOT_DMG_PUSH_L = 170
+local MOT_DMG_BLOW_START = 270
+local MOT_DMG_BLOW_LOOP = 271
+local MOT_DMG_GRAPPLE_CANCEL = 325
 
 local SND_PISTOL_SHOT = 2306885167
 
-local GRACE_SLOTS = { "01", "02", "09", "10", "14", "21", "40", "50" }
 local COSTUME_LABELS = { "Default (00)", "Alt (01)", "Alt (02)" }
+local MODE_SCOPE_LABELS = { "Campaign + Leon Must Die (All Modes)", "Only Leon Must Die", "Only Main Campaign" }
+local PARTNER_MODE_LABELS = { "Auto (Grace w/ Leon | Leon w/ Grace)", "Always Grace", "Always Leon" }
 local LMD_STAGES = { "Chap1_10", "Chap3_10", "Chap3_20", "Chap3_40", "Chap4_20", "Chap4_40", "Chap5_10", "Chap5_03" }
 
 local NULLABLE_V3 = ValueType.new(sdk.find_type_definition("System.Nullable`1<via.vec3>"))
@@ -167,7 +206,6 @@ end
 
 local function quat_yaw(yaw)
     local h = yaw * 0.5
-    -- REFramework Sol2 glm::quat constructor order is (w, x, y, z)
     return Quaternion.new(math.cos(h), 0.0, math.sin(h), 0.0)
 end
 
@@ -176,7 +214,6 @@ local function euler_quat(x, y, z)
     local cx, sx = math.cos(hx), math.sin(hx)
     local cy, sy = math.cos(hy), math.sin(hy)
     local cz, sz = math.cos(hz), math.sin(hz)
-    -- Intrinsic Y * X * Z rotation constructed as (w, x, y, z)
     return Quaternion.new(
         cy * cx * cz + sy * sx * sz,
         cy * sx * cz + sy * cx * sz,
@@ -189,6 +226,7 @@ end
 -- Permanent prefab cache (prevents worker-thread use-after-free on script reset)
 -------------------------------------------------------------------------------------------------
 local prefab_cache = {}
+local weapon_mesh_cache = {} -- [pfb_path] = { pf=..., mesh=..., mat=... }
 
 local function new_prefab(path, permanent)
     local res = sdk.create_resource("via.PrefabResource", path)
@@ -237,7 +275,7 @@ local function resource_holder(res_type, holder_type, path)
 end
 
 -------------------------------------------------------------------------------------------------
--- Physics raycast helpers (ground snap, obstacle whiskers, and line of sight)
+-- Physics raycast helpers (Layer 0 ground snap, wall sliding & line of sight)
 -------------------------------------------------------------------------------------------------
 local ray_query = nil
 local world_filter = nil
@@ -250,7 +288,6 @@ local function cast_ray(p_from, p_to, use_world_filter)
         ray_query = q:add_ref_permanent()
         local fi = sdk.create_instance("via.physics.FilterInfo", true)
         if fi then
-            -- Layer 0 hits level walls, doors, props and floors in RE9
             pcall(fi.call, fi, "set_Layer", 0)
             pcall(fi.call, fi, "set_MaskBits", 0xFFFFFFFF)
             world_filter = fi:add_ref_permanent()
@@ -278,12 +315,12 @@ end
 local function wall_ray(p_from, p_to)
     local hit, norm = cast_ray(p_from, p_to, true)
     if hit == nil then return nil, nil end
-    if norm and norm.y > 0.72 then return nil, nil end -- walkable slope/ramp, not a wall
+    if norm and norm.y > 0.72 then return nil, nil end
     return hit, norm
 end
 
 -------------------------------------------------------------------------------------------------
--- Player & Leon Must Die detection
+-- Player, cutscene & active mode detection
 -------------------------------------------------------------------------------------------------
 local player = {
     cm = nil,
@@ -294,6 +331,8 @@ local player = {
     kind = "",
     chapter = "",
     is_lmd = false,
+    in_cutscene = false,
+    crouched = false,
     pos = nil,
     rot = nil,
 }
@@ -306,6 +345,14 @@ local function detect_lmd()
     return ok and is_lmd == true
 end
 
+local function detect_cutscene()
+    local ok, playing = pcall(function()
+        local tm = sdk.get_managed_singleton("app.TimelineEventMediator")
+        return tm ~= nil and tm:call("get_IsPlayingCutScene") == true
+    end)
+    return ok and playing == true
+end
+
 local function update_player_state()
     local cm = sdk.get_managed_singleton("app.CharacterManager")
     player.cm = cm
@@ -313,7 +360,7 @@ local function update_player_state()
     local go = pc and pc:call("get_GameObject")
     if go == nil then
         player.pc, player.go, player.go_addr, player.sc = nil, nil, 0, nil
-        player.kind, player.chapter, player.is_lmd = "", "", false
+        player.kind, player.chapter, player.is_lmd, player.in_cutscene, player.crouched = "", "", false, false, false
         player.pos, player.rot = nil, nil
         return false
     end
@@ -328,24 +375,38 @@ local function update_player_state()
         player.chapter = path:match("^MainGame/([^/]+)") or path
     end
     player.is_lmd = detect_lmd()
+    player.in_cutscene = detect_cutscene()
+    local okc, cr = pcall(function() return pc:call("get_Common"):call("get_IsCrouch") == true end)
+    player.crouched = okc and cr == true
     local tr = go:call("get_Transform")
     player.pos = tr and tr:call("get_Position")
     player.rot = tr and tr:call("get_Rotation")
     return player.pos ~= nil
 end
 
+local function desired_partner_key()
+    if cfg.partner_mode == 2 then return "grace" end
+    if cfg.partner_mode == 3 then return "leon" end
+    -- Auto: Grace during Leon chapters & LMD; Leon during Grace chapters
+    if player.kind == "cp_A100" then return "leon" end
+    return "grace"
+end
+
 local function should_be_active()
     if not cfg.enabled or player.go == nil or player.pos == nil then return false end
-    if player.kind ~= "cp_A000" then return false end
-    if cfg.only_lmd and not player.is_lmd then return false end
+    if player.kind ~= "cp_A000" and player.kind ~= "cp_A100" then return false end
+    if cfg.mode_scope == 2 and not player.is_lmd then return false end
+    if cfg.mode_scope == 3 and player.is_lmd then return false end
     return true
 end
 
 -------------------------------------------------------------------------------------------------
--- Grace partner entity (invincible custom GameObject + 2-Layer Motion + Weapon + AI)
+-- AI Partner entity (supports both Grace ch0200 and Leon ch0100)
 -------------------------------------------------------------------------------------------------
 local grace = {
     state = "idle",        -- idle | loading | ready | failed
+    profile_key = "grace",
+    profile = PROFILES.grace,
     costume = 0,
     loads = {},
     root = nil,
@@ -357,17 +418,17 @@ local grace = {
     l0_key = "",
     l1_key = "",
     l1_blend = 0.0,
-    l1_mode = "off",       -- off | hold_start | hold | shoot | reload
+    l1_mode = "off",       -- off | hold_start | hold | shoot | reload | melee_upper
     l1_timer = 0,
     parts = {},
     strands = {},
     strand_reset = 0,
     joints = {},
     rest_rot = {},
-    weapon = nil,
-    weapon_mesh_path = "",
-    weapon_mat_path = "",
-    weapon_pf = nil,
+    weapon = nil,          -- handgun GO on R_Wep
+    melee_weapon = nil,    -- knife / hatchet GO on R_Wep
+    showing_melee = false,
+    visible = true,
     muzzle = nil,
     flash_until = 0,
     pos = nil,
@@ -392,11 +453,15 @@ local grace = {
     roam_until = 0,
     stuck_timer = 0,
     last_check_pos = nil,
+    -- Melee & Stagger Finisher state
+    melee_until = 0,
+    melee_cooldown_until = 0,
+    recent_stagger = {},   -- [addr] = expire_time
     -- Aggro, HP & grab/death state
     hp = cfg.max_hp,
     dead = false,
     last_ranged_hit = 0,
-    grab_state = "none",   -- none | struggle | cancel | flinch | dead
+    grab_state = "none",   -- none | struggle | cancel | flinch | melee | dead
     grab_phase_until = 0,
     grab_cooldown_until = 0,
     grab_enemy = nil,
@@ -405,6 +470,7 @@ local grace = {
     target_id = "none",
     target_hp = 0,
     shots_fired = 0,
+    melee_hits = 0,
     kills = 0,
     grabs_survived = 0,
     t0 = 0,
@@ -418,8 +484,29 @@ local function reset_anim_tracking()
     grace.l1_timer = 0
 end
 
+local function set_partner_visible(vis)
+    if grace.visible == vis then return end
+    grace.visible = vis
+    for _, p in ipairs(grace.parts) do
+        pcall(p.call, p, "set_DrawSelf", vis)
+    end
+    if grace.weapon then pcall(grace.weapon.call, grace.weapon, "set_DrawSelf", vis and not grace.showing_melee) end
+    if grace.melee_weapon then pcall(grace.melee_weapon.call, grace.melee_weapon, "set_DrawSelf", vis and grace.showing_melee) end
+    if not vis and grace.muzzle and grace.muzzle.point then
+        pcall(grace.muzzle.point.call, grace.muzzle.point, "set_Enabled", false)
+    end
+end
+
+local function set_active_weapon_visual(use_melee)
+    grace.showing_melee = use_melee
+    if not grace.visible then return end
+    if grace.weapon then pcall(grace.weapon.call, grace.weapon, "set_DrawSelf", not use_melee) end
+    if grace.melee_weapon then pcall(grace.melee_weapon.call, grace.melee_weapon, "set_DrawSelf", use_melee) end
+end
+
 local function destroy_grace()
     if grace.muzzle and grace.muzzle.go then destroy_go(grace.muzzle.go) end
+    if grace.melee_weapon then destroy_go(grace.melee_weapon) end
     if grace.weapon then destroy_go(grace.weapon) end
     for _, p in ipairs(grace.parts) do destroy_go(p) end
     if grace.root then destroy_go(grace.root) end
@@ -437,12 +524,17 @@ local function destroy_grace()
     grace.joints = {}
     grace.rest_rot = {}
     grace.weapon = nil
+    grace.melee_weapon = nil
+    grace.showing_melee = false
+    grace.visible = true
     grace.muzzle = nil
     grace.flash_until = 0
     grace.pos = nil
     grace.vel = Vector3f.new(0, 0, 0)
     grace.roam_pos = nil
     grace.last_check_pos = nil
+    grace.melee_until = 0
+    grace.recent_stagger = {}
     grace.hp = cfg.max_hp
     grace.dead = false
     grace.last_ranged_hit = 0
@@ -453,26 +545,39 @@ local function destroy_grace()
     grace.target_hp = 0
 end
 
-local function part_paths_for_costume(slot, costume_idx)
+local function part_paths_for_costume(prof, slot, costume_idx)
     local var = ({ "00", "01", "02" })[costume_idx] or "00"
-    local pfb = string.format("Character/ch/ch02/0200/%s/ch0200_%s_000.pfb", slot, slot)
-    local mesh = string.format("Character/ch/ch02/0200/%s/%s/ch0200_%s_%s.mesh", slot, var, slot, var)
-    local mat = string.format("Character/ch/ch02/0200/%s/%s/ch0200_%s_%s_00.mdf2", slot, var, slot, var)
+    local pfb0 = string.format("Character/ch/%s/%s/%s/ch%s_%s_000.pfb", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
+    local pfb1 = string.format("Character/ch/%s/%s/%s/ch%s_%s_001.pfb", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
+    local pfb = prefab_exists(pfb0) and pfb0 or (prefab_exists(pfb1) and pfb1 or pfb0)
+    local mesh = string.format("Character/ch/%s/%s/%s/%s/ch%s_%s_%s.mesh", prof.ch_dir, prof.model_id, slot, var, prof.model_id, slot, var)
+    local mat = string.format("Character/ch/%s/%s/%s/%s/ch%s_%s_%s_00.mdf2", prof.ch_dir, prof.model_id, slot, var, prof.model_id, slot, var)
     if var ~= "00" and not prefab_exists(pfb) then
         var = "00"
-        mesh = string.format("Character/ch/ch02/0200/%s/00/ch0200_%s_00.mesh", slot, slot)
-        mat = string.format("Character/ch/ch02/0200/%s/00/ch0200_%s_00_00.mdf2", slot, slot)
+        mesh = string.format("Character/ch/%s/%s/%s/00/ch%s_%s_00.mesh", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
+        mat = string.format("Character/ch/%s/%s/%s/00/ch%s_%s_00_00.mdf2", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
     end
     return pfb, mesh, mat
 end
 
+local function queue_weapon_prefab(pfb_path)
+    if not pfb_path or pfb_path == "" then return end
+    if weapon_mesh_cache[pfb_path] == nil and prefab_exists(pfb_path) then
+        weapon_mesh_cache[pfb_path] = { pf = load_prefab(pfb_path), mesh = "", mat = "" }
+    end
+end
+
 local function begin_spawn_grace()
     destroy_grace()
+    local pkey = desired_partner_key()
+    local prof = PROFILES[pkey] or PROFILES.grace
+    grace.profile_key = prof.key
+    grace.profile = prof
     grace.state = "loading"
     grace.costume = cfg.costume
     grace.t0 = now()
-    for _, slot in ipairs(GRACE_SLOTS) do
-        local pfb, mesh, mat = part_paths_for_costume(slot, cfg.costume)
+    for _, slot in ipairs(prof.slots) do
+        local pfb, mesh, mat = part_paths_for_costume(prof, slot, cfg.costume)
         if prefab_exists(pfb) then
             local pf = load_prefab(pfb)
             if pf then
@@ -480,16 +585,15 @@ local function begin_spawn_grace()
             end
         end
     end
-    grace.skel = resource_holder("via.motion.SkeletonResource", "via.motion.SkeletonResourceHolder", GRACE_SKEL)
-    grace.jmap = resource_holder("via.motion.JointMapResource", "via.motion.JointMapResourceHolder", GRACE_JMAP)
-    grace.motbank = resource_holder("via.motion.MotionBankResource", "via.motion.MotionBankResourceHolder", GRACE_MOTBANK)
-    if grace.weapon_mesh_path == "" and prefab_exists(WEAPON_PFB) then
-        grace.weapon_pf = load_prefab(WEAPON_PFB)
-    end
+    grace.skel = resource_holder("via.motion.SkeletonResource", "via.motion.SkeletonResourceHolder", prof.skel)
+    grace.jmap = resource_holder("via.motion.JointMapResource", "via.motion.JointMapResourceHolder", prof.jmap)
+    grace.motbank = resource_holder("via.motion.MotionBankResource", "via.motion.MotionBankResourceHolder", prof.motbank)
+    queue_weapon_prefab(prof.handgun_pfb)
+    queue_weapon_prefab(prof.melee_pfb)
     load_prefab(LIGHT_RIG_PFB)
     if grace.skel == nil or #grace.loads == 0 then
         grace.state = "failed"
-        log_msg("failed to queue Grace assets (skel=%s, parts=%d)", tostring(grace.skel ~= nil), #grace.loads)
+        log_msg("failed to queue %s assets (skel=%s, parts=%d)", prof.label, tostring(grace.skel ~= nil), #grace.loads)
     end
 end
 
@@ -527,49 +631,76 @@ local function apply_part_mesh(go, mesh_path, mat_path)
     if mm then mc:call("set_Material", mm) end
 end
 
-local function extract_weapon_resources()
-    if grace.weapon_mesh_path ~= "" or grace.weapon_pf == nil then return end
-    if not grace.weapon_pf:call("get_Ready") then return end
-    local tmp = grace.weapon_pf:call("instantiate(via.vec3)", Vector3f.new(0, -1000, 0))
-    if tmp == nil then return end
+local function extract_weapon_resources(pfb_path)
+    local entry = weapon_mesh_cache[pfb_path]
+    if entry == nil then
+        queue_weapon_prefab(pfb_path)
+        entry = weapon_mesh_cache[pfb_path]
+    end
+    if entry == nil or entry.mesh ~= "" or entry.pf == nil then return entry end
+    if not entry.pf:call("get_Ready") then return entry end
+    local tmp = entry.pf:call("instantiate(via.vec3)", Vector3f.new(0, -1000, 0))
+    if tmp == nil then return entry end
     pcall(tmp.call, tmp, "set_UpdateSelf", false)
     local mc = tmp:call("getComponent(System.Type)", TYPE_MESH)
     if mc then
         local mh = mc:call("getMesh")
         local mt = mc:call("get_Material")
-        grace.weapon_mesh_path = mh and mh:call("get_ResourcePath") or ""
-        grace.weapon_mat_path = mt and mt:call("get_ResourcePath") or ""
+        entry.mesh = mh and mh:call("get_ResourcePath") or ""
+        entry.mat = mt and mt:call("get_ResourcePath") or ""
     end
     destroy_go(tmp)
+    return entry
 end
 
-local function attach_weapon()
-    if grace.root == nil or grace.weapon ~= nil then return end
-    extract_weapon_resources()
-    if grace.weapon_mesh_path == "" then return end
-    local go = M_GO_CREATE:call(nil, "grace_lmd_weapon")
-    if go == nil then return end
-    grace.weapon = go:add_ref()
-    local mc = go:call("createComponent(System.Type)", TYPE_MESH)
-    local mh = resource_holder("via.render.MeshResource", "via.render.MeshResourceHolder", grace.weapon_mesh_path)
-    local mm = grace.weapon_mat_path ~= "" and
-        resource_holder("via.render.MeshMaterialResource", "via.render.MeshMaterialResourceHolder", grace.weapon_mat_path)
+local function create_weapon_go(go_name, pfb_path, draw_initially)
+    if grace.root == nil then return nil end
+    local info = extract_weapon_resources(pfb_path)
+    if info == nil or info.mesh == "" then return nil end
+    local go = M_GO_CREATE:call(nil, go_name)
+    if go == nil then return nil end
+    local ref = go:add_ref()
+    local mc = ref:call("createComponent(System.Type)", TYPE_MESH)
+    local mh = resource_holder("via.render.MeshResource", "via.render.MeshResourceHolder", info.mesh)
+    local mm = info.mat ~= "" and resource_holder("via.render.MeshMaterialResource", "via.render.MeshMaterialResourceHolder", info.mat)
     if mh then mc:call("setMesh", mh) end
     if mm then mc:call("set_Material", mm) end
-    local t = go:call("get_Transform")
+    local t = ref:call("get_Transform")
     t:call("setParent(via.Transform, System.Boolean)", grace.root:call("get_Transform"), false)
     t:call("set_ParentJoint", "R_Wep")
     t:call("set_LocalPosition", Vector3f.new(0, 0, 0))
     t:call("set_LocalRotation", Quaternion.new(1, 0, 0, 0))
-    go:call("set_DrawSelf", true)
+    ref:call("set_DrawSelf", draw_initially == true)
+    return ref
+end
+
+local function attach_weapons()
+    if grace.root == nil then return end
+    if grace.weapon == nil then
+        grace.weapon = create_weapon_go("partner_lmd_handgun", grace.profile.handgun_pfb, grace.visible and not grace.showing_melee)
+    end
+    if grace.melee_weapon == nil then
+        grace.melee_weapon = create_weapon_go("partner_lmd_melee", grace.profile.melee_pfb, grace.visible and grace.showing_melee)
+    end
 end
 
 local function snap_ground(x, z, ref_y)
-    local hit, norm = cast_ray(Vector3f.new(x, ref_y + 0.85, z), Vector3f.new(x, ref_y - 2.2, z), true)
-    if hit and (norm == nil or norm.y >= 0.55) and hit.y <= ref_y + 0.85 then
+    local hit, norm = cast_ray(Vector3f.new(x, ref_y + 0.65, z), Vector3f.new(x, ref_y - 2.2, z), true)
+    if hit and (norm == nil or norm.y >= 0.55) and hit.y <= ref_y + 0.65 then
         return hit.y
     end
     return ref_y
+end
+
+local function snap_ground_near_player(x, z, cur_y)
+    local y = snap_ground(x, z, cur_y)
+    if player.pos and math.abs(y - player.pos.y) > 1.75 then
+        local py = snap_ground(x, z, player.pos.y)
+        if math.abs(py - player.pos.y) < 1.25 then
+            return py
+        end
+    end
+    return y
 end
 
 local function clamp_walkable_from_player(cand)
@@ -582,7 +713,9 @@ local function clamp_walkable_from_player(cand)
         local hd = math.sqrt((hit.x - player.pos.x)^2 + (hit.z - player.pos.z)^2)
         if len > 0.1 then
             local safe_d = math.max(0.4, hd - 0.65)
-            return Vector3f.new(player.pos.x + (dv.x / len) * safe_d, snap_ground(player.pos.x + (dv.x / len) * safe_d, player.pos.z + (dv.z / len) * safe_d, player.pos.y), player.pos.z + (dv.z / len) * safe_d)
+            local sx = player.pos.x + (dv.x / len) * safe_d
+            local sz = player.pos.z + (dv.z / len) * safe_d
+            return Vector3f.new(sx, snap_ground(sx, sz, player.pos.y), sz)
         end
     end
     return Vector3f.new(cand.x, snap_ground(cand.x, cand.z, player.pos.y), cand.z)
@@ -603,7 +736,7 @@ local function compute_vanguard_spot()
 end
 
 -------------------------------------------------------------------------------------------------
--- 2-Layer Handgun10M / Handgun10H + Damage Animation Controller
+-- 2-Layer Handgun + Melee + Damage Animation Controller
 -------------------------------------------------------------------------------------------------
 local function init_motion_layers()
     if grace.mot == nil or grace.mot_ready then return end
@@ -660,13 +793,13 @@ local function set_layer0_motion(bank_type, bank_id, mot_id, wrap_mode, blend_fr
     end)
 end
 
-local function set_layer1_motion(bank_id, mot_id, wrap_mode, blend_frames, speed, force)
+local function set_layer1_motion(bank_type, bank_id, mot_id, wrap_mode, blend_frames, speed, force)
     if not cfg.use_motion or not grace.mot_ready or grace.layer1 == nil then return end
-    local key = string.format("%d:%d:%d", BT_HANDGUN, bank_id, mot_id)
+    local key = string.format("%d:%d:%d", bank_type, bank_id, mot_id)
     if not force and grace.l1_key == key then return end
     grace.l1_key = key
     pcall(function()
-        grace.layer1:call("set_LocalBankType", BT_HANDGUN)
+        grace.layer1:call("set_LocalBankType", bank_type)
         grace.layer1:call("set_JointMaskID", MASK_UPPER_BODY)
         grace.layer1:call("set_WrapMode", wrap_mode or 2)
         grace.layer1:call("set_Speed", speed or 1.0)
@@ -680,7 +813,6 @@ local function pick_locomotion_motion()
     if not grace.moving then
         return grace.target_hp > 0 and MOT_HG_COMBAT_IDLE or MOT_HG_IDLE_CAUTION
     end
-    -- Project world velocity onto Grace's local Forward and Right axes for directional strafe loops
     local vx, vz = grace.vel.x, grace.vel.z
     local speed_sq = vx * vx + vz * vz
     if speed_sq < 0.01 then return MOT_HG_IDLE_CAUTION end
@@ -710,7 +842,12 @@ end
 local function update_upper_layer(t_now, dt, want_aim)
     if not cfg.use_motion or not grace.mot_ready or grace.layer1 == nil then return end
 
-    -- Suppress upper pistol aim during full-body grab/flinch animations
+    if grace.grab_state == "melee_upper" then
+        grace.l1_blend = math.min(1.0, grace.l1_blend + dt * 14.0)
+        pcall(grace.layer1.call, grace.layer1, "set_BlendRate", grace.l1_blend)
+        return
+    end
+
     if grace.grab_state ~= "none" then
         grace.l1_blend = math.max(0.0, grace.l1_blend - dt * 14.0)
         pcall(grace.layer1.call, grace.layer1, "set_BlendRate", grace.l1_blend)
@@ -720,7 +857,7 @@ local function update_upper_layer(t_now, dt, want_aim)
 
     if grace.l1_mode == "reload" then
         grace.l1_blend = math.min(1.0, grace.l1_blend + dt * 9.0)
-        set_layer1_motion(BANK_HG_UPPER, MOT_HGU_RELOAD, 0, 8.0, 1.55, false)
+        set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_RELOAD, 0, 8.0, 1.55, false)
         if t_now >= grace.reload_until then
             grace.shots_in_clip = 0
             grace.l1_mode = want_aim and "hold" or "off"
@@ -740,20 +877,20 @@ local function update_upper_layer(t_now, dt, want_aim)
         if grace.l1_mode == "off" then
             grace.l1_mode = "hold_start"
             grace.l1_timer = t_now + 0.35
-            set_layer1_motion(BANK_HG_UPPER, MOT_HGU_HOLD_START, 0, 6.0, 1.25, true)
+            set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_HOLD_START, 0, 6.0, 1.25, true)
         elseif grace.l1_mode == "hold_start" then
             if t_now >= grace.l1_timer then
                 grace.l1_mode = "hold"
-                set_layer1_motion(BANK_HG_UPPER, MOT_HGU_HOLD_LOOP, 2, 6.0, 1.0, false)
+                set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_HOLD_LOOP, 2, 6.0, 1.0, false)
             end
         else
             grace.l1_mode = "hold"
-            set_layer1_motion(BANK_HG_UPPER, MOT_HGU_HOLD_LOOP, 2, 8.0, 1.0, false)
+            set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_HOLD_LOOP, 2, 8.0, 1.0, false)
         end
     else
         if grace.l1_mode ~= "off" then
             grace.l1_mode = "off"
-            set_layer1_motion(BANK_HG_UPPER, MOT_HGU_HOLD_END, 0, 10.0, 1.4, false)
+            set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_HOLD_END, 0, 10.0, 1.4, false)
         end
         grace.l1_blend = math.max(0.0, grace.l1_blend - dt * 5.0)
     end
@@ -778,13 +915,12 @@ local function spawn_step()
     grace.root = root:add_ref()
     local ds = root:call("createComponent(System.Type)", TYPE_DUMMYSKEL)
     ds:call("set_SkeletonResourceHandle", grace.skel)
-    -- Always attach Motion so user can toggle animations smoothly at runtime without respawning
     if grace.jmap and grace.motbank then
         local ok_m, mot = pcall(root.call, root, "createComponent(System.Type)", TYPE_MOTION)
         if ok_m and mot then
             pcall(mot.call, mot, "set_JointMap", grace.jmap)
             pcall(mot.call, mot, "set_MotionBankAsset", grace.motbank)
-            pcall(mot.call, mot, "set_RootMotion", 0) -- RootPlayMode.None
+            pcall(mot.call, mot, "set_RootMotion", 0)
             pcall(mot.call, mot, "setupMotionBank")
             grace.mot = mot
             grace.mot_wait = 2
@@ -817,21 +953,22 @@ local function spawn_step()
         grace.joints[jn] = j
         grace.rest_rot[jn] = j:call("get_LocalRotation")
     end
-    attach_weapon()
+    attach_weapons()
     grace.pos = spawn_pos
     grace.vel = Vector3f.new(0, 0, 0)
     grace.yaw = math.atan((player.rot * Vector3f.new(0, 0, 1)).x, (player.rot * Vector3f.new(0, 0, 1)).z)
     grace.strand_reset = 3
     grace.last_tick = now()
     grace.state = "ready"
-    log_msg("Grace spawned (%d parts, motion=%s) in %s", #grace.parts, tostring(grace.mot ~= nil), player.chapter)
+    log_msg("%s spawned (%d parts, motion=%s) in %s (LMD=%s)",
+        grace.profile.label, #grace.parts, tostring(grace.mot ~= nil), player.chapter, tostring(player.is_lmd))
 end
 
 -------------------------------------------------------------------------------------------------
 -- Effects (muzzle flash & gunshot sound)
 -------------------------------------------------------------------------------------------------
 local function trigger_muzzle_flash(t_now)
-    if grace.state ~= "ready" then return end
+    if grace.state ~= "ready" or not grace.visible then return end
     local at = grace.joints["R_Wep"] and grace.joints["R_Wep"]:call("get_Position")
         or (grace.pos + Vector3f.new(0, 1.35, 0))
     at = at + Vector3f.new(math.sin(grace.yaw) * 0.22, 0.08, math.cos(grace.yaw) * 0.22)
@@ -875,7 +1012,7 @@ local function trigger_shot_sound()
 end
 
 -------------------------------------------------------------------------------------------------
--- Enemy targeting, zombie aggro hook, & invincible grab mechanic
+-- Enemy collection, stealth/stagger awareness, aggro, melee & HP system
 -------------------------------------------------------------------------------------------------
 local function has_line_of_sight(epos)
     if not cfg.los_check then return true end
@@ -888,7 +1025,7 @@ local function has_line_of_sight(epos)
     return hit_d >= total_d - 1.35
 end
 
-local function collect_nearby_enemies()
+local function collect_nearby_enemies(t_now)
     if player.cm == nil or grace.pos == nil then return {} end
     local list = player.cm:call("get_EnemyContextList")
     if list == nil then return {} end
@@ -906,19 +1043,36 @@ local function collect_nearby_enemies()
                 local dg = epos - grace.pos
                 local d2 = dg.x * dg.x + dg.z * dg.z
                 if math.abs(dg.y) < 4.5 and d2 < max_r2 then
+                    local addr = ego:get_address()
                     local ok_k, kind = pcall(function() return ctx:call("get_KindID"):call("ToString") end)
                     local upd = ctx:call("get_CharacterUpdaterBase")
                     local td = upd and upd:call("get_ThinkDriver")
+                    local ok_rr, r_ratio = pcall(hp.call, hp, "get_ReactionHPRatio")
+                    local stag_exp = grace.recent_stagger[addr]
+                    local staggered = (ok_rr and type(r_ratio) == "number" and r_ratio <= 0.15)
+                        or (stag_exp ~= nil and t_now < stag_exp)
+                    local alerted = true
+                    if cfg.stealth_assist and not player.is_lmd and td then
+                        local ok_f, finding = pcall(td.call, td, "isFinding")
+                        if ok_f and not finding then
+                            local td_addr = td:get_address()
+                            local agg_exp = grace.recent_aggro[td_addr]
+                            alerted = (agg_exp ~= nil and t_now < agg_exp) or (not player.crouched and math.sqrt(d2) < 4.2)
+                        end
+                    end
                     found[#found + 1] = {
                         ctx = ctx,
                         go = ego,
-                        addr = ego:get_address(),
+                        addr = addr,
+                        td = td,
                         td_addr = td and td:get_address() or 0,
                         hp = hp,
                         cur = cur,
                         pos = epos,
                         dist = math.sqrt(d2),
                         kind = ok_k and kind or "enemy",
+                        staggered = staggered,
+                        alerted = alerted,
                     }
                 end
             end
@@ -930,7 +1084,7 @@ end
 
 local function find_shoot_target(enemies)
     for _, e in ipairs(enemies) do
-        if has_line_of_sight(e.pos) then
+        if e.alerted and has_line_of_sight(e.pos) then
             return e
         end
     end
@@ -944,17 +1098,21 @@ local function shoot_enemy(target, t_now)
     pcall(M_ADD_HP.call, M_ADD_HP, target.hp, cfg.shot_damage, false, lethal)
     if M_ADD_RHP then
         pcall(M_ADD_RHP.call, M_ADD_RHP, target.hp, cfg.reaction_damage, false, false)
+        local ok_rr, r_ratio = pcall(target.hp.call, target.hp, "get_ReactionHPRatio")
+        if ok_rr and type(r_ratio) == "number" and r_ratio <= 0.25 then
+            grace.recent_stagger[target.addr] = t_now + 2.5
+        end
     end
     grace.last_shot = t_now
     grace.recoil = 1.0
     grace.shots_fired = grace.shots_fired + 1
     grace.shots_in_clip = grace.shots_in_clip + 1
-    grace.recent_aggro[target.td_addr] = t_now + 8.0
+    if target.td_addr ~= 0 then grace.recent_aggro[target.td_addr] = t_now + 8.0 end
 
-    -- Trigger upper-body shoot animation (1100 Shoot, 30f -> returns cleanly to Hold_Loop)
+    set_active_weapon_visual(false)
     grace.l1_mode = "shoot"
     grace.l1_timer = t_now + 0.34
-    set_layer1_motion(BANK_HG_UPPER, MOT_HGU_SHOOT, 0, 4.0, 1.35, true)
+    set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_SHOOT, 0, 4.0, 1.35, true)
 
     trigger_muzzle_flash(t_now)
     trigger_shot_sound()
@@ -963,11 +1121,56 @@ local function shoot_enemy(target, t_now)
     end
 end
 
--- Redirect nearby enemy ThinkDriver targets toward Grace without fragile vtable hooks
+local function execute_melee_attack(target, use_finisher, t_now)
+    if M_ADD_HP == nil then return false end
+    local prof = grace.profile
+    local td = target.pos - grace.pos
+    grace.yaw = math.atan(td.x, td.z)
+    grace.vel = Vector3f.new(0, 0, 0)
+    grace.moving = false
+    grace.running = false
+    grace.target_id = string.format("%s (%s)", target.kind, use_finisher and "MELEE FINISH" or "MELEE")
+    grace.target_hp = target.cur
+
+    local dmg = use_finisher and math.floor(cfg.melee_damage * 1.35) or cfg.melee_damage
+    local was_dead = target.ctx:call("get_IsDead")
+    local lethal = target.cur <= dmg
+    pcall(M_ADD_HP.call, M_ADD_HP, target.hp, dmg, false, lethal)
+    if M_ADD_RHP then
+        pcall(M_ADD_RHP.call, M_ADD_RHP, target.hp, 380, false, false)
+    end
+    grace.melee_hits = grace.melee_hits + 1
+    if target.td_addr ~= 0 then grace.recent_aggro[target.td_addr] = t_now + 8.0 end
+    if not was_dead and target.ctx:call("get_IsDead") then
+        grace.kills = grace.kills + 1
+    end
+
+    -- Alternate cleanly between Knife/Hatchet attack (Layer 1 upper), spin finisher (Leon), and Push (Layer 0)
+    if (grace.melee_hits % 3 == 0) and not use_finisher then
+        set_active_weapon_visual(false)
+        grace.grab_state = "melee"
+        grace.grab_phase_until = t_now + 0.68
+        set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45)
+    else
+        set_active_weapon_visual(true)
+        local mot_id = use_finisher and prof.melee_finish or prof.melee_slash
+        if use_finisher and prof.key == "leon" and (grace.melee_hits % 2 == 0) then
+            mot_id = prof.melee_push
+        end
+        grace.grab_state = "melee_upper"
+        grace.grab_phase_until = t_now + (use_finisher and 0.95 or 0.78)
+        grace.l1_blend = math.max(grace.l1_blend, 0.40)
+        set_layer1_motion(prof.melee_bt, prof.melee_b, mot_id, 0, 4.0, 1.55, true)
+    end
+    grace.melee_cooldown_until = t_now + 2.2
+    return true
+end
+
+-- Redirect nearby enemy ThinkDriver targets toward partner without fragile vtable hooks
 local active_aggro_enemies = {}
 
 local function redirect_think_target(td, t_now)
-    if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" then return end
+    if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" or grace.dead or not grace.visible then return end
     if grace.root == nil or grace.pos == nil or player.pos == nil or td == nil then return end
     local epos = td:call("get_Position")
     if epos == nil then return end
@@ -988,7 +1191,7 @@ local function redirect_think_target(td, t_now)
 end
 
 local function refresh_enemy_aggro(t_now)
-    if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" then return end
+    if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" or grace.dead then return end
     for _, td in ipairs(active_aggro_enemies) do
         pcall(redirect_think_target, td, t_now)
     end
@@ -997,6 +1200,7 @@ end
 local function revive_grace()
     grace.hp = cfg.max_hp
     grace.dead = false
+    set_active_weapon_visual(false)
     if grace.grab_state == "dead" then
         grace.grab_state = "none"
         grace.grab_cooldown_until = now() + 2.0
@@ -1008,6 +1212,7 @@ local function apply_grace_damage(amount, t_now)
     if cfg.invincible or grace.dead or amount <= 0 then return false end
     grace.hp = math.max(0, grace.hp - amount)
     if grace.hp <= 0 then
+        grace.hp = 0
         grace.dead = true
         grace.grab_state = "dead"
         grace.grab_phase_until = t_now + 0.55
@@ -1017,16 +1222,19 @@ local function apply_grace_damage(amount, t_now)
         grace.running = false
         grace.target_id = "DOWN (0 HP)"
         grace.target_hp = 0
+        set_active_weapon_visual(false)
         set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_BLOW_START, 0, 4.0, 1.2)
         return true
     end
     return false
 end
 
-local function update_grab_interaction(enemies, t_now, dt)
-    -- Clean expired provocation entries
+local function update_grab_and_melee(enemies, t_now, dt)
     for addr, exp in pairs(grace.recent_aggro) do
         if t_now > exp then grace.recent_aggro[addr] = nil end
+    end
+    for addr, exp in pairs(grace.recent_stagger) do
+        if t_now > exp then grace.recent_stagger[addr] = nil end
     end
 
     if grace.dead or grace.grab_state == "dead" then
@@ -1042,8 +1250,20 @@ local function update_grab_interaction(enemies, t_now, dt)
         return true
     end
 
-    if grace.grab_state == "struggle" then
-        set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_GRAB_F, 2, 6.0, 1.1)
+    if grace.grab_state == "melee" or grace.grab_state == "melee_upper" then
+        if grace.grab_state == "melee" then
+            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45)
+        else
+            set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, MOT_HG_COMBAT_IDLE, 2, 6.0, 1.0)
+        end
+        if t_now >= grace.grab_phase_until then
+            grace.grab_state = "none"
+            set_active_weapon_visual(false)
+            grace.l1_mode = "off"
+        end
+        return true
+    elseif grace.grab_state == "struggle" then
+        set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, grace.profile.dmg_grab, 2, 6.0, 1.1)
         local ge = grace.grab_enemy
         if ge and not ge.ctx:call("get_IsDead") then
             local gp_now = ge.go:call("get_Transform"):call("get_Position")
@@ -1060,7 +1280,6 @@ local function update_grab_interaction(enemies, t_now, dt)
             grace.grab_state = "cancel"
             grace.grab_phase_until = t_now + 1.05
             set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_GRAPPLE_CANCEL, 0, 5.0, 1.35)
-            -- Shove grabbing zombie back
             if ge and not ge.ctx:call("get_IsDead") and M_ADD_RHP then
                 pcall(M_ADD_RHP.call, M_ADD_RHP, ge.hp, 260, false, false)
             end
@@ -1088,7 +1307,7 @@ local function update_grab_interaction(enemies, t_now, dt)
 
     if #enemies == 0 then return false end
 
-    -- Ranged enemy hits when Grace invincibility is OFF (cp_C600 armed soldiers)
+    -- Ranged enemy hits when invincibility is OFF (cp_C600 armed enemies)
     if not cfg.invincible and t_now - grace.last_ranged_hit >= 1.9 then
         for _, e in ipairs(enemies) do
             if e.kind == "cp_C600" and e.dist > 2.2 and e.dist < 16.0 and has_line_of_sight(e.pos) then
@@ -1102,21 +1321,31 @@ local function update_grab_interaction(enemies, t_now, dt)
         end
     end
 
-    if not cfg.zombies_can_grab then return false end
+    -- Priority 1: Partner melee / stagger finisher against close or staggered enemies!
     local closest = enemies[1]
-    if closest.dist < 1.55 and t_now >= grace.grab_cooldown_until then
-        -- Zombie grabs Grace (full struggle + break free), or melee hit/flinch
+    if cfg.combat_enabled and cfg.melee_enabled and closest.alerted and t_now >= grace.melee_cooldown_until then
+        if closest.staggered and closest.dist < 2.35 then
+            return execute_melee_attack(closest, true, t_now)
+        elseif closest.dist < 1.85 and (t_now >= grace.grab_cooldown_until or closest.dist < 1.45) then
+            return execute_melee_attack(closest, false, t_now)
+        end
+    end
+
+    -- Priority 2: Zombie grabs partner if melee is on cooldown
+    if cfg.zombies_can_grab and closest.dist < 1.55 and t_now >= grace.grab_cooldown_until then
         if closest.kind:find("cp_B00") then
             if apply_grace_damage(85, t_now) then return true end
+            set_active_weapon_visual(false)
             grace.grab_state = "struggle"
             grace.grab_phase_until = t_now + 1.25
             grace.grab_enemy = closest
             grace.vel = Vector3f.new(0, 0, 0)
             grace.moving = false
             grace.running = false
-            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_GRAB_F, 2, 6.0, 1.1)
+            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, grace.profile.dmg_grab, 2, 6.0, 1.1)
         else
             if apply_grace_damage(140, t_now) then return true end
+            set_active_weapon_visual(false)
             grace.grab_state = "flinch"
             grace.grab_phase_until = t_now + 0.65
             grace.grabs_survived = grace.grabs_survived + 1
@@ -1128,7 +1357,7 @@ local function update_grab_interaction(enemies, t_now, dt)
 end
 
 -------------------------------------------------------------------------------------------------
--- Autonomous navigation, obstacle whiskers & combat positioning within Leon leash
+-- Autonomous navigation, wall collision & cp_C600-style tactical spacing
 -------------------------------------------------------------------------------------------------
 local function is_step_blocked(px, py, pz, nx, nz, reach)
     for _, h in ipairs({ 0.65, 1.25 }) do
@@ -1145,10 +1374,9 @@ local function steer_around_obstacles(desired_dir)
     local len = math.sqrt(desired_dir.x * desired_dir.x + desired_dir.z * desired_dir.z)
     if len < 0.001 then return Vector3f.new(0, 0, 0) end
     local fx, fz = desired_dir.x / len, desired_dir.z / len
-    local hit = is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, fx, fz, 1.35)
-    if not hit then return Vector3f.new(fx, 0, fz) end
-
-    -- Try ±40°, ±80°, ±115° feelers to walk around walls/doors/furniture
+    if not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, fx, fz, 1.35) then
+        return Vector3f.new(fx, 0, fz)
+    end
     for _, ang in ipairs({ 0.70, -0.70, 1.40, -1.40, 2.00, -2.00 }) do
         local c, s = math.cos(ang), math.sin(ang)
         local dx, dz = fx * c - fz * s, fx * s + fz * c
@@ -1164,23 +1392,23 @@ local function pick_goal_point(enemies, t_now)
     local r_pl = player.rot * Vector3f.new(1, 0, 0)
     local dist_to_pl = (grace.pos - player.pos):length()
 
-    -- Leash priority: stay ahead/near Leon within cfg.leash_radius
     if dist_to_pl > cfg.leash_radius then
         return compute_vanguard_spot(), true
     end
 
     local closest = enemies[1]
-    if closest and closest.dist < cfg.engage_range then
+    if closest and closest.alerted and closest.dist < cfg.engage_range then
         local ex, ez = closest.pos.x, closest.pos.z
         local to_e_x, to_e_z = ex - grace.pos.x, ez - grace.pos.z
         local d = math.max(0.1, math.sqrt(to_e_x * to_e_x + to_e_z * to_e_z))
         local nx, nz = to_e_x / d, to_e_z / d
         local sx, sz = -nz, nx
 
-        -- Tactical spacing (cp_C600 human AI style): flank corners if LOS blocked, hold/strafe during firefights,
-        -- back off only during grab cooldown so lunging zombies can grab Grace
         local goal
-        if not has_line_of_sight(closest.pos) and dist_to_pl < cfg.leash_radius * 0.90 then
+        if cfg.melee_enabled and closest.staggered and closest.dist < 4.5 and t_now >= grace.melee_cooldown_until then
+            -- Rush toward staggered enemy for knife/hatchet finisher!
+            goal = Vector3f.new(ex - nx * 1.1, grace.pos.y, ez - nz * 1.1)
+        elseif not has_line_of_sight(closest.pos) and dist_to_pl < cfg.leash_radius * 0.90 then
             local side = ((math.floor(t_now * 0.35) % 2 == 0) and 1 or -1) * 2.8
             goal = Vector3f.new(grace.pos.x + sx * side + nx * 1.4, grace.pos.y, grace.pos.z + sz * side + nz * 1.4)
         elseif d < 2.2 and t_now < grace.grab_cooldown_until then
@@ -1192,11 +1420,9 @@ local function pick_goal_point(enemies, t_now)
         elseif d > 7.5 and dist_to_pl < cfg.leash_radius * 0.85 then
             goal = Vector3f.new(grace.pos.x + nx * 2.4 + sx * 0.9, grace.pos.y, grace.pos.z + nz * 2.4 + sz * 0.9)
         else
-            -- Gentle strafe side-to-side during firefights
             local strafe_sign = math.sin(t_now * 0.65)
             goal = Vector3f.new(grace.pos.x + sx * strafe_sign * 1.8, grace.pos.y, grace.pos.z + sz * strafe_sign * 1.8)
         end
-        -- Clamp goal within leash around Leon
         local from_pl = goal - player.pos
         local from_pl_xz = math.sqrt(from_pl.x * from_pl.x + from_pl.z * from_pl.z)
         if from_pl_xz > cfg.leash_radius * 0.92 then
@@ -1206,7 +1432,6 @@ local function pick_goal_point(enemies, t_now)
         return goal, false
     end
 
-    -- Autonomous scouting ahead/around Leon when no combat target
     if grace.roam_pos == nil or t_now >= grace.roam_until or (grace.pos - grace.roam_pos):length() < 0.7 then
         grace.roam_until = t_now + 2.8 + (t_now * 1.7 % 1.8)
         local lat = math.sin(t_now * 0.83) * 2.6
@@ -1224,25 +1449,34 @@ local function update_grace_ai(t_now)
     local dt = math.max(0.001, math.min(0.1, t_now - grace.last_tick))
     grace.last_tick = t_now
 
-    if grace.weapon == nil then attach_weapon() end
+    attach_weapons()
     if grace.muzzle and grace.flash_until > 0 and t_now >= grace.flash_until then
         grace.flash_until = 0
         if grace.muzzle.point then grace.muzzle.point:call("set_Enabled", false) end
     end
 
-    local enemies = collect_nearby_enemies()
+    if player.in_cutscene then
+        set_partner_visible(false)
+        grace.vel = Vector3f.new(0, 0, 0)
+        grace.moving = false
+        grace.running = false
+        grace.strand_reset = 3
+        return
+    elseif not grace.visible then
+        grace.pos = compute_vanguard_spot()
+        grace.strand_reset = 3
+        set_partner_visible(true)
+    end
+
+    local enemies = collect_nearby_enemies(t_now)
     active_aggro_enemies = {}
     for _, e in ipairs(enemies) do
-        local ok_u, upd = pcall(e.ctx.call, e.ctx, "get_CharacterUpdaterBase")
-        if ok_u and upd then
-            local ok_t, td = pcall(upd.call, upd, "get_ThinkDriver")
-            if ok_t and td then active_aggro_enemies[#active_aggro_enemies + 1] = td end
-        end
+        if e.td then active_aggro_enemies[#active_aggro_enemies + 1] = e.td end
     end
     refresh_enemy_aggro(t_now)
-    local grabbed = update_grab_interaction(enemies, t_now, dt)
 
-    if not grabbed then
+    local locked_in_action = update_grab_and_melee(enemies, t_now, dt)
+    if not locked_in_action then
         local to_player = (player.pos - grace.pos):length()
         local spot, urgent_leash = pick_goal_point(enemies, t_now)
         local to_spot = spot - grace.pos
@@ -1264,7 +1498,6 @@ local function update_grace_ai(t_now)
                 desired_vel = Vector3f.new(dir.x * spd, 0, dir.z * spd)
             end
 
-            -- Smooth inertia acceleration/deceleration
             local accel = math.min(1.0, dt * 7.5)
             grace.vel = Vector3f.new(
                 grace.vel.x + (desired_vel.x - grace.vel.x) * accel,
@@ -1277,7 +1510,6 @@ local function update_grace_ai(t_now)
                 local vx_n, vz_n = grace.vel.x / speed_xz, grace.vel.z / speed_xz
                 local hit_w, norm_w = is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, vx_n, vz_n, step + 0.45)
                 if hit_w then
-                    -- Wall collision: slide smoothly along tangent or halt before penetrating geometry
                     local nx_w, nz_w = norm_w and norm_w.x or 0, norm_w and norm_w.z or 0
                     local dot_n = vx_n * nx_w + vz_n * nz_w
                     local tx, tz = vx_n - dot_n * nx_w, vz_n - dot_n * nz_w
@@ -1292,7 +1524,7 @@ local function update_grace_ai(t_now)
                 if step > 0.001 then
                     local np_x = grace.pos.x + grace.vel.x * dt
                     local np_z = grace.pos.z + grace.vel.z * dt
-                    local target_y = snap_ground(np_x, np_z, grace.pos.y)
+                    local target_y = snap_ground_near_player(np_x, np_z, grace.pos.y)
                     grace.pos = Vector3f.new(np_x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 10.0), np_z)
                     grace.moving = true
                     grace.running = want_run or speed_xz > (cfg.move_speed * 0.65)
@@ -1302,13 +1534,12 @@ local function update_grace_ai(t_now)
                     grace.running = false
                 end
             else
-                local target_y = snap_ground(grace.pos.x, grace.pos.z, grace.pos.y)
+                local target_y = snap_ground_near_player(grace.pos.x, grace.pos.z, grace.pos.y)
                 grace.pos = Vector3f.new(grace.pos.x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 10.0), grace.pos.z)
                 grace.moving = false
                 grace.running = false
             end
 
-            -- Stuck check: clear roam target if stalled while trying to move
             if grace.last_check_pos == nil then grace.last_check_pos = grace.pos end
             if grace.moving and (grace.pos - grace.last_check_pos):length() < 0.04 then
                 grace.stuck_timer = grace.stuck_timer + dt
@@ -1322,9 +1553,7 @@ local function update_grace_ai(t_now)
             end
         end
 
-        -- cp_C600 human mercenary combat targeting: turn smoothly toward active threats,
-        -- track around corners (vigilance), and fire controlled 2-4 round bursts
-        local threat = cfg.combat_enabled and enemies[1] or nil
+        local threat = (cfg.combat_enabled and enemies[1] and enemies[1].alerted) and enemies[1] or nil
         local shoot_tgt = threat and find_shoot_target(enemies) or nil
         local track = shoot_tgt or threat
         local desired_yaw = grace.yaw
@@ -1365,7 +1594,7 @@ local function update_grace_ai(t_now)
             grace.aim_pitch = 0
             want_aim = true
         else
-            grace.target_id = "none"
+            grace.target_id = (enemies[1] and not enemies[1].alerted) and "stealth (holding fire)" or "none"
             grace.target_hp = 0
             grace.aim_pitch = 0
             grace.burst_left = 0
@@ -1381,9 +1610,7 @@ local function update_grace_ai(t_now)
         grace.smooth_pitch = grace.smooth_pitch + (grace.aim_pitch - grace.smooth_pitch) * math.min(1.0, dt * 9.0)
         grace.recoil = math.max(0.0, grace.recoil - dt * 6.0)
 
-        -- Layer 0: real directional Handgun10M locomotion / caution idle
         set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, pick_locomotion_motion(), 2, 10.0, grace.running and 1.05 or 1.0)
-        -- Layer 1: real Handgun10H aim / shoot / reload upper-body overlay
         update_upper_layer(t_now, dt, want_aim and not urgent_leash)
     else
         update_upper_layer(t_now, dt, false)
@@ -1401,7 +1628,7 @@ local function pose_joint_from_rest(name, delta_q)
 end
 
 local function apply_grace_pose()
-    if grace.state ~= "ready" or grace.root == nil then return end
+    if grace.state ~= "ready" or grace.root == nil or not grace.visible then return end
     if grace.strand_reset > 0 then
         grace.strand_reset = grace.strand_reset - 1
         if grace.strand_reset == 0 then
@@ -1411,8 +1638,6 @@ local function apply_grace_pose()
 
     local animated = cfg.use_motion and grace.mot_ready
     if animated then
-        -- Let native Handgun10M/10H & Damage clips animate arms/hands cleanly!
-        -- Only apply a gentle spine/head elevation pitch when aiming up/down at enemies.
         if grace.grab_state == "none" and grace.l1_blend > 0.25 and math.abs(grace.smooth_pitch) > 0.04 then
             pose_joint_from_rest("Spine_1", euler_quat(-grace.smooth_pitch * 0.45, 0, 0))
             pose_joint_from_rest("Head", euler_quat(-grace.smooth_pitch * 0.25, 0, 0))
@@ -1420,7 +1645,6 @@ local function apply_grace_pose()
         return
     end
 
-    -- Fallback procedural pose only if user disables Native RE9 Animations in menu
     local stride = grace.moving and math.sin(grace.walk_phase) * 0.42 or 0.0
     local knee_r = grace.moving and math.max(0.0, -math.cos(grace.walk_phase)) * 0.55 or 0.05
     local knee_l = grace.moving and math.max(0.0, math.cos(grace.walk_phase)) * 0.55 or 0.05
@@ -1507,7 +1731,8 @@ re.on_pre_application_entry("UpdateBehavior", function()
         if grace.state ~= "idle" then destroy_grace() end
         return
     end
-    if grace.state == "idle" or grace.costume ~= cfg.costume then
+    local want_key = desired_partner_key()
+    if grace.state == "idle" or grace.costume ~= cfg.costume or grace.profile_key ~= want_key then
         begin_spawn_grace()
     elseif grace.state == "loading" then
         spawn_step()
@@ -1537,20 +1762,22 @@ local function draw_world_hp_bar(anchor_3d, ratio)
 end
 
 re.on_frame(function()
-    if cfg.show_tag and grace.state == "ready" and grace.pos then
+    if cfg.show_tag and grace.state == "ready" and grace.pos and grace.visible then
+        local pname = grace.profile.label
         local head = grace.joints["Head"] and grace.joints["Head"]:call("get_Position")
             or (grace.pos + Vector3f.new(0, 1.72, 0))
         local anchor = head + Vector3f.new(0, 0.25, 0)
         if cfg.invincible then
-            local label = grace.grab_state == "struggle" and "Grace [Grabbed - Invincible]"
-                or (grace.grab_state == "cancel" and "Grace [Breaking Free]" or "Grace [Invincible]")
-            pcall(draw.world_text, label, anchor, 0xFF88FFAA)
+            local status = grace.grab_state == "struggle" and "Grabbed - Invincible"
+                or (grace.grab_state == "cancel" and "Breaking Free"
+                or ((grace.grab_state == "melee" or grace.grab_state == "melee_upper") and "Melee" or "Invincible"))
+            pcall(draw.world_text, string.format("%s [%s]", pname, status), anchor, 0xFF88FFAA)
         else
             local ratio = math.max(0, math.min(1, grace.hp / math.max(1, cfg.max_hp)))
             local bars = math.floor(ratio * 10 + 0.5)
             local bar_str = string.rep("|", bars) .. string.rep(".", 10 - bars)
-            local label = grace.dead and "Grace [DOWN - 0 HP]"
-                or string.format("Grace [%d/%d HP] [%s]", math.floor(grace.hp), cfg.max_hp, bar_str)
+            local label = grace.dead and (pname .. " [DOWN - 0 HP]")
+                or string.format("%s [%d/%d HP] [%s]", pname, math.floor(grace.hp), cfg.max_hp, bar_str)
             local col = grace.dead and 0xFF4444FF or (ratio > 0.55 and 0xFF66FF88 or (ratio > 0.25 and 0xFF44CCFF or 0xFF4455FF))
             pcall(draw.world_text, label, anchor, col)
             draw_world_hp_bar(anchor, ratio)
@@ -1563,11 +1790,10 @@ re.on_script_reset(function()
 end)
 
 re.on_draw_ui(function()
-    if not imgui.tree_node("Grace AI Partner (Leon Must Die)") then return end
+    if not imgui.tree_node("AI Partner: Grace & Leon (Campaign + LMD)") then return end
     local changed = false
     local c
 
-    -- Launch LMD mode button + stage selector
     c, cfg.lmd_stage = imgui.combo("LMD Stage", cfg.lmd_stage, LMD_STAGES); changed = changed or c
     if imgui.button("Launch Leon Must Die (LMD)") then
         schedule_lmd_launch(LMD_STAGES[cfg.lmd_stage] or "Chap1_10")
@@ -1586,19 +1812,20 @@ re.on_draw_ui(function()
     end
     if not cfg.invincible then
         imgui.same_line()
-        if imgui.button("Revive / Heal Grace") then
+        if imgui.button("Revive / Heal Partner") then
             revive_grace()
         end
         local ratio = math.max(0, math.min(1, grace.hp / math.max(1, cfg.max_hp)))
         pcall(imgui.progress_bar, ratio, Vector3f.new(-1, 16, 0),
-            string.format("Grace HP: %d / %d%s", math.floor(grace.hp), cfg.max_hp, grace.dead and " (DOWN)" or ""))
+            string.format("%s HP: %d / %d%s", grace.profile.label, math.floor(grace.hp), cfg.max_hp, grace.dead and " (DOWN)" or ""))
     end
     imgui.separator()
 
     c, cfg.enabled = imgui.checkbox("Enabled", cfg.enabled); changed = changed or c
-    c, cfg.only_lmd = imgui.checkbox("Only in Leon Must Die mode", cfg.only_lmd); changed = changed or c
+    c, cfg.mode_scope = imgui.combo("Active Modes", cfg.mode_scope, MODE_SCOPE_LABELS); changed = changed or c
+    c, cfg.partner_mode = imgui.combo("Partner Character", cfg.partner_mode, PARTNER_MODE_LABELS); changed = changed or c
     local prev_inv = cfg.invincible
-    c, cfg.invincible = imgui.checkbox("Invincible Grace (no death)", cfg.invincible)
+    c, cfg.invincible = imgui.checkbox("Invincible Partner (no death)", cfg.invincible)
     if c then
         changed = true
         if cfg.invincible then
@@ -1608,47 +1835,52 @@ re.on_draw_ui(function()
             grace.dead = false
         end
     end
-    c, cfg.max_hp = imgui.slider_int("Grace Max HP (when mortal)", cfg.max_hp, 200, 3000)
+    c, cfg.max_hp = imgui.slider_int("Partner Max HP (when mortal)", cfg.max_hp, 200, 3000)
     if c then
         changed = true
         if cfg.invincible or grace.hp > cfg.max_hp then grace.hp = cfg.max_hp end
     end
-    c, cfg.combat_enabled = imgui.checkbox("Combat (aim & shoot)", cfg.combat_enabled); changed = changed or c
-    c, cfg.zombie_aggro = imgui.checkbox("Zombies target Grace", cfg.zombie_aggro); changed = changed or c
-    c, cfg.zombies_can_grab = imgui.checkbox("Zombies can grab Grace", cfg.zombies_can_grab); changed = changed or c
+    c, cfg.combat_enabled = imgui.checkbox("Combat (aim, shoot & melee)", cfg.combat_enabled); changed = changed or c
+    c, cfg.melee_enabled = imgui.checkbox("Close-range melee & stagger finishers", cfg.melee_enabled); changed = changed or c
+    c, cfg.stealth_assist = imgui.checkbox("Stealth respect in Campaign (hold fire if undetected)", cfg.stealth_assist); changed = changed or c
+    c, cfg.zombie_aggro = imgui.checkbox("Zombies target Partner", cfg.zombie_aggro); changed = changed or c
+    c, cfg.zombies_can_grab = imgui.checkbox("Zombies can grab Partner", cfg.zombies_can_grab); changed = changed or c
     c, cfg.use_motion = imgui.checkbox("Native RE9 2-layer animations", cfg.use_motion); changed = changed or c
     c, cfg.sound_fx = imgui.checkbox("Gunshot sound FX", cfg.sound_fx); changed = changed or c
     c, cfg.los_check = imgui.checkbox("Line-of-sight check", cfg.los_check); changed = changed or c
     c, cfg.show_tag = imgui.checkbox("Show world name / HP tag", cfg.show_tag); changed = changed or c
-    c, cfg.costume = imgui.combo("Grace costume", cfg.costume, COSTUME_LABELS); changed = changed or c
-    c, cfg.leash_radius = imgui.slider_float("Max roam radius from Leon (m)", cfg.leash_radius, 5.0, 22.0, "%.1f"); changed = changed or c
+    c, cfg.costume = imgui.combo("Partner costume", cfg.costume, COSTUME_LABELS); changed = changed or c
+    c, cfg.leash_radius = imgui.slider_float("Max roam radius from player (m)", cfg.leash_radius, 5.0, 22.0, "%.1f"); changed = changed or c
     c, cfg.lead_distance = imgui.slider_float("Scout distance ahead (m)", cfg.lead_distance, 1.0, 8.0, "%.1f"); changed = changed or c
     c, cfg.engage_range = imgui.slider_float("Engage range (m)", cfg.engage_range, 5.0, 30.0, "%.1f"); changed = changed or c
-    c, cfg.fire_interval = imgui.slider_float("Fire interval (s)", cfg.fire_interval, 0.25, 3.0, "%.2f"); changed = changed or c
+    c, cfg.fire_interval = imgui.slider_float("Burst pause interval (s)", cfg.fire_interval, 0.25, 3.0, "%.2f"); changed = changed or c
     c, cfg.shot_damage = imgui.slider_int("Shot damage", cfg.shot_damage, 25, 1000); changed = changed or c
+    c, cfg.melee_damage = imgui.slider_int("Melee / finisher damage", cfg.melee_damage, 50, 1500); changed = changed or c
 
     if changed then save_cfg() end
 
-    if imgui.button("Respawn Grace") then
+    if imgui.button("Respawn Partner") then
         if should_be_active() then begin_spawn_grace() end
     end
     imgui.same_line()
-    if imgui.button("Teleport Grace to Leon") and grace.state == "ready" and player.pos then
+    if imgui.button("Teleport Partner to Player") and grace.state == "ready" and player.pos then
         grace.pos = compute_vanguard_spot()
         grace.strand_reset = 3
     end
 
     imgui.separator()
-    imgui.text(string.format("Player: %s | Chapter: %s | LMD: %s",
+    imgui.text(string.format("Player: %s | Partner: %s | Chapter: %s | LMD: %s | Cutscene: %s",
         player.kind ~= "" and player.kind or "none",
+        grace.profile.label,
         player.chapter ~= "" and player.chapter or "none",
-        tostring(player.is_lmd)))
-    imgui.text(string.format("Grace: %s (%d parts, mot=%s) | L0=%s L1=%s (%.2f)",
+        tostring(player.is_lmd),
+        tostring(player.in_cutscene)))
+    imgui.text(string.format("State: %s (%d parts, mot=%s) | L0=%s L1=%s (%.2f)",
         grace.state, #grace.parts, tostring(grace.mot_ready), grace.l0_key, grace.l1_mode, grace.l1_blend))
-    imgui.text(string.format("Target: %s | Grab: %s | Grabs: %d",
+    imgui.text(string.format("Target: %s | Action: %s | Grabs: %d",
         grace.target_id, grace.grab_state, grace.grabs_survived))
-    imgui.text(string.format("Stats: %d shots (%d/%d clip) | %d kills | %s",
-        grace.shots_fired, grace.shots_in_clip, cfg.clip_size, grace.kills,
+    imgui.text(string.format("Stats: %d shots (%d/%d clip) | %d melee | %d kills | %s",
+        grace.shots_fired, grace.shots_in_clip, cfg.clip_size, grace.melee_hits, grace.kills,
         cfg.invincible and "Invincible: ON" or string.format("HP: %d/%d", math.floor(grace.hp), cfg.max_hp)))
     imgui.tree_pop()
 end)
@@ -1663,3 +1895,4 @@ _G.grace_partner_lmd = {
     revive = revive_grace,
     damage = apply_grace_damage,
 }
+_G.re9_ai_partner = _G.grace_partner_lmd

@@ -1,5 +1,18 @@
 # Changelog / История изменений
 
+## [3.0.0] - 2026-11-27
+### English
+- **Full Main Campaign + Leon Must Die Support:** Added dual character profiles (`grace` `ch0200` and `leon` `ch0100`), `Active Modes` selector (`Campaign + LMD`, `Only LMD`, `Only Campaign`), and `Partner Character` selector (`Auto`, `Always Grace`, `Always Leon`). AI **Leon** automatically spawns in Grace's story chapters (`cp_A100`) with 12 modular body parts, `GpuStrandsDynamics` hair binding, handgun (`arm0007`), tactical hatchet (`arm0300`), and native `ch0100.motbank` playback.
+- **Close-Range Melee Attacks & Stagger Finishers:** Partners rush staggered enemies (`ReactionHPRatio <= 0.15` within `4.5 m`) or fight at close quarters (`< 1.85 m`), swapping `R_Wep` visuals between handgun and **Grace's combat knife** (`arm0303`, `ch0200_Knife00H` `1000` / `1103`) or **Leon's tactical hatchet** (`arm0300`, `ch0100_Axe00H` `1010` / `1040` / spin attack `1400`), plus `Body_Push_L` (`170`) shoves.
+- **Campaign Stealth Respect & Cutscene Auto-Hide:** Partners hold fire in Campaign stealth until enemies alert (`isFinding()`), and automatically hide when `TimelineEventMediator:get_IsPlayingCutScene()` is active.
+- **Ground-Snap Ceiling Fix:** Added `snap_ground_near_player` so partners never stay locked onto overhead roofs or awnings above the player's floor level.
+
+### Русский
+- **Поддержка всей Сюжетной кампании и Leon Must Die:** Добавлены профили **Грейс (`ch0200`)** и **Леона (`ch0100`)**, переключатель режимов `Active Modes` и выбор напарника (`Auto` / `Always Grace` / `Always Leon`). В сюжетных главах за Грейс (`cp_A100`) автоматически появляется ИИ **Леон** с 12 частями модели, физикой волос `GpuStrandsDynamics`, пистолетом (`arm0007`), топориком (`arm0300`) и анимациями `ch0100.motbank`.
+- **Ближний бой и добивания оглушённых врагов:** При сближении (`< 1.85 м`) и оглушении врагов (`ReactionHPRatio <= 0.15` в пределах `4.5 м`) напарник переключается на **боевой нож Грейс** (`arm0303`, `ch0200_Knife00H` `1000` / `1103`) или **тактический топор Леона** (`arm0300`, `ch0100_Axe00H` `1010` / `1040` / круговой удар `1400`), либо отталкивает врага (`Body_Push_L` `170`), нанося 1.35× урон при добивании.
+- **Стелс в Кампании и авто-скрытие в катсценах:** Напарник не нарушает стелс, пока враги не поднимут тревогу (`isFinding()`), и автоматически скрывается на время сюжетных роликов (`TimelineEventMediator:get_IsPlayingCutScene()`).
+- **Исправление привязки к полу:** Добавлен `snap_ground_near_player`, исключающий прилипание напарника к навесам и потолкам выше этажа игрока.
+
 ## [2.0.0] - 2026-11-26
 ### English
 - Added one-click **Leon Must Die (LMD)** launcher (`LMD Stage` selector + `Launch Leon Must Die (LMD)` button).
