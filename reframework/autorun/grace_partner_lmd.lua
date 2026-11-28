@@ -31,6 +31,11 @@ local cfg = {
     reaction_damage = 95,      -- HitPoint stagger/reaction damage per shot
     melee_damage = 340,        -- HitPoint damage on melee slash / stagger finisher
     combat_enabled = true,     -- whether partner aims, shoots & performs melee
+    ai_personality = 1,        -- 1 = Bodyguard (aggressive cover), 2 = Survivor (tactical/cautious)
+    use_navmesh = true,        -- use RE9 via.navigation.NavigationSurface + PathQueryReport
+    use_trail = true,          -- fallback to player footsteps breadcrumb trail
+    dodge_player_fire = true,  -- step aside from player's aim ray & avoid shooting through player
+    command_hotkeys = true,    -- enable G Command Wheel (+ 1-4) and F5-F8 quick orders
 }
 
 local function load_cfg()
@@ -160,7 +165,13 @@ local SND_PISTOL_SHOT = 2306885167
 local COSTUME_LABELS = { "Default (00)", "Alt (01)", "Alt (02)" }
 local MODE_SCOPE_LABELS = { "Campaign + Leon Must Die (All Modes)", "Only Leon Must Die", "Only Main Campaign" }
 local PARTNER_MODE_LABELS = { "Auto (Grace w/ Leon | Leon w/ Grace)", "Always Grace", "Always Leon" }
+local PERSONALITY_LABELS = { "Bodyguard (Aggressive Cover)", "Survivor (Tactical / Cautious)" }
+local ORDER_LABELS = { "Follow", "Hold Position", "Attack Target" }
 local LMD_STAGES = { "Chap1_10", "Chap3_10", "Chap3_20", "Chap3_40", "Chap4_20", "Chap4_40", "Chap5_10", "Chap5_03" }
+local TYPE_NAVSURF = sdk.typeof("via.navigation.NavigationSurface")
+
+local KEY_WHEEL = 0x47 -- G (hold to open Command Wheel + press 1/2/3/4)
+local KEY_HOTKEYS = { 0x74, 0x75, 0x76, 0x77, 0x31, 0x32, 0x33, 0x34 } -- F5..F8, 1..4
 
 local NULLABLE_V3 = ValueType.new(sdk.find_type_definition("System.Nullable`1<via.vec3>"))
 local NULLABLE_QUAT = ValueType.new(sdk.find_type_definition("System.Nullable`1<via.Quaternion>"))
@@ -319,8 +330,68 @@ local function wall_ray(p_from, p_to)
     return hit, norm
 end
 
+local BARRIER_WORDS = { "door", "window", "fence", "shutter", "gate", "bars", "grate", "glass" }
+local all_hits_query = nil
+local all_hits_result = nil
+
+local function cast_ray_barrier(p_from, p_to, skip_addr_a, skip_addr_b)
+    if M_CAST_RAY == nil then return nil, nil end
+    if ray_query == nil then cast_ray(p_from, p_to, true) end
+    if all_hits_query == nil then
+        local q = sdk.create_instance("via.physics.CastRayQuery", true)
+        local res = sdk.create_instance("via.physics.CastRayResult", true)
+        if q and res then
+            all_hits_query = q:add_ref_permanent()
+            all_hits_result = res:add_ref_permanent()
+        end
+    end
+    local hit_pos, barrier_name = nil, nil
+    local total_d = (p_to - p_from):length()
+    if all_hits_query and all_hits_result then
+        local ok = pcall(function()
+            if world_filter then all_hits_query:call("copyFilterInfo(via.physics.FilterInfo)", world_filter) end
+            all_hits_query:call("setRay(via.vec3, via.vec3)", p_from, p_to)
+            pcall(all_hits_query.call, all_hits_query, "clearOptions")
+            pcall(all_hits_query.call, all_hits_query, "enableAllHits")
+            pcall(all_hits_query.call, all_hits_query, "enableNearSort")
+            sdk.call_native_func(nil, T_PHYS, "castRay(via.physics.CastRayQuery, via.physics.CastRayResult)", all_hits_query, all_hits_result)
+            local n = all_hits_result:call("get_NumContactPoints") or 0
+            for i = 0, math.min(n - 1, 10) do
+                local cp = all_hits_result:call("getContactPoint(System.UInt32)", i)
+                local col = all_hits_result:call("getContactCollidable(System.UInt32)", i)
+                if cp and col then
+                    local pos = cp:get_field("Position")
+                    local d = (pos - p_from):length()
+                    if d > 0.25 and d < total_d - 0.45 then
+                        local cgo = col:call("get_GameObject")
+                        local caddr = cgo and cgo:get_address() or 0
+                        if caddr ~= skip_addr_a and caddr ~= skip_addr_b then
+                            local nm = cgo and tostring(cgo:call("get_Name") or "") or ""
+                            local low = nm:lower()
+                            for _, w in ipairs(BARRIER_WORDS) do
+                                if low:find(w, 1, true) then
+                                    hit_pos, barrier_name = pos, nm
+                                    return
+                                end
+                            end
+                            local norm = cp:get_field("Normal")
+                            if norm == nil or norm.y <= 0.72 then
+                                hit_pos = pos
+                                return
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+        if ok then return hit_pos, barrier_name end
+    end
+    local h = wall_ray(p_from, p_to)
+    return h, nil
+end
+
 -------------------------------------------------------------------------------------------------
--- Player, cutscene & active mode detection
+-- Player, cutscene, camera aim ray, breadcrumb trail & active mode detection
 -------------------------------------------------------------------------------------------------
 local player = {
     cm = nil,
@@ -333,9 +404,33 @@ local player = {
     is_lmd = false,
     in_cutscene = false,
     crouched = false,
+    aiming = false,
     pos = nil,
     rot = nil,
+    cam_pos = nil,
+    cam_dir = nil,
+    aim_enemy_addr = 0,
+    trail = {},
 }
+
+local function update_player_trail()
+    if player.pos == nil or not cfg.use_trail then return end
+    local t = player.trail
+    local last = t[#t]
+    if last then
+        local dx, dy, dz = player.pos.x - last.x, player.pos.y - last.y, player.pos.z - last.z
+        local d2 = dx * dx + dz * dz
+        if d2 > 625.0 or math.abs(dy) > 6.0 then
+            player.trail = {}
+            t = player.trail
+            last = nil
+        elseif d2 < 0.56 then
+            return
+        end
+    end
+    t[#t + 1] = { x = player.pos.x, y = player.pos.y, z = player.pos.z }
+    if #t > 80 then table.remove(t, 1) end
+end
 
 local function detect_lmd()
     local ok, is_lmd = pcall(function()
@@ -360,8 +455,11 @@ local function update_player_state()
     local go = pc and pc:call("get_GameObject")
     if go == nil then
         player.pc, player.go, player.go_addr, player.sc = nil, nil, 0, nil
-        player.kind, player.chapter, player.is_lmd, player.in_cutscene, player.crouched = "", "", false, false, false
-        player.pos, player.rot = nil, nil
+        player.kind, player.chapter = "", ""
+        player.is_lmd, player.in_cutscene, player.crouched, player.aiming = false, false, false, false
+        player.pos, player.rot, player.cam_pos, player.cam_dir = nil, nil, nil, nil
+        player.aim_enemy_addr = 0
+        player.trail = {}
         return false
     end
     local addr = go:get_address()
@@ -373,14 +471,29 @@ local function update_player_state()
         local folder = go:call("get_Folder")
         local path = folder and folder:call("get_Path") or ""
         player.chapter = path:match("^MainGame/([^/]+)") or path
+        player.trail = {}
     end
     player.is_lmd = detect_lmd()
     player.in_cutscene = detect_cutscene()
-    local okc, cr = pcall(function() return pc:call("get_Common"):call("get_IsCrouch") == true end)
+    local okcm, cmn = pcall(pc.call, pc, "get_Common")
+    local okc, cr = okcm and cmn and pcall(cmn.call, cmn, "get_IsCrouch") or false, false
     player.crouched = okc and cr == true
+    local okh, hd = okcm and cmn and pcall(cmn.call, cmn, "get_IsHolding") or false, false
+    player.aiming = okh and hd == true
     local tr = go:call("get_Transform")
     player.pos = tr and tr:call("get_Position")
     player.rot = tr and tr:call("get_Rotation")
+    local cam = sdk.get_primary_camera()
+    local cwm = cam and cam:call("get_WorldMatrix")
+    if cwm then
+        player.cam_pos = cwm[3]
+        local d = Vector3f.new(-cwm[2].x, -cwm[2].y, -cwm[2].z)
+        local dl = d:length()
+        player.cam_dir = dl > 0.001 and Vector3f.new(d.x / dl, d.y / dl, d.z / dl) or nil
+    else
+        player.cam_pos, player.cam_dir = nil, nil
+    end
+    update_player_trail()
     return player.pos ~= nil
 end
 
@@ -453,6 +566,24 @@ local grace = {
     roam_until = 0,
     stuck_timer = 0,
     last_check_pos = nil,
+    nav_surf = nil,
+    nav_rep = nil,
+    nav_path = nil,
+    nav_idx = 1,
+    nav_goal = nil,
+    nav_at = 0,
+    nav_active = false,
+    -- Enemy joint cache & quick orders / UI wheel
+    enemy_joints = {},
+    enemy_joints_n = 0,
+    order_move = 1,        -- 1 = Follow, 2 = Hold Position, 3 = Attack Target
+    order_fire = 1,        -- 1 = Free Fire, 2 = Hold Fire
+    hold_pos = nil,
+    focus_addr = 0,
+    toast_text = "",
+    toast_until = 0,
+    wheel_open = false,
+    key_prev = {},
     -- Melee & Stagger Finisher state
     melee_until = 0,
     melee_cooldown_until = 0,
@@ -533,6 +664,16 @@ local function destroy_grace()
     grace.vel = Vector3f.new(0, 0, 0)
     grace.roam_pos = nil
     grace.last_check_pos = nil
+    grace.nav_surf = nil
+    grace.nav_path = nil
+    grace.nav_idx = 1
+    grace.nav_goal = nil
+    grace.nav_at = 0
+    grace.nav_active = false
+    grace.enemy_joints = {}
+    grace.enemy_joints_n = 0
+    grace.hold_pos = nil
+    grace.focus_addr = 0
     grace.melee_until = 0
     grace.recent_stagger = {}
     grace.hp = cfg.max_hp
@@ -685,8 +826,52 @@ local function attach_weapons()
 end
 
 local function snap_ground(x, z, ref_y)
-    local hit, norm = cast_ray(Vector3f.new(x, ref_y + 0.65, z), Vector3f.new(x, ref_y - 2.2, z), true)
-    if hit and (norm == nil or norm.y >= 0.55) and hit.y <= ref_y + 0.65 then
+    local p_from = Vector3f.new(x, ref_y + 0.45, z)
+    local p_to = Vector3f.new(x, ref_y - 2.4, z)
+    local anchor_y = (player.pos and math.abs(player.pos.y - ref_y) < 1.8) and player.pos.y or ref_y
+
+    if M_CAST_RAY ~= nil then
+        if ray_query == nil then cast_ray(p_from, p_to, true) end
+        if all_hits_query == nil then
+            local q = sdk.create_instance("via.physics.CastRayQuery", true)
+            local res = sdk.create_instance("via.physics.CastRayResult", true)
+            if q and res then
+                all_hits_query = q:add_ref_permanent()
+                all_hits_result = res:add_ref_permanent()
+            end
+        end
+        if all_hits_query and all_hits_result then
+            local best_y, best_score = nil, 1e9
+            local ok = pcall(function()
+                if world_filter then all_hits_query:call("copyFilterInfo(via.physics.FilterInfo)", world_filter) end
+                all_hits_query:call("setRay(via.vec3, via.vec3)", p_from, p_to)
+                pcall(all_hits_query.call, all_hits_query, "clearOptions")
+                pcall(all_hits_query.call, all_hits_query, "enableAllHits")
+                pcall(all_hits_query.call, all_hits_query, "enableNearSort")
+                sdk.call_native_func(nil, T_PHYS, "castRay(via.physics.CastRayQuery, via.physics.CastRayResult)", all_hits_query, all_hits_result)
+                local n = all_hits_result:call("get_NumContactPoints") or 0
+                for i = 0, math.min(n - 1, 12) do
+                    local cp = all_hits_result:call("getContactPoint(System.UInt32)", i)
+                    if cp then
+                        local pos = cp:get_field("Position")
+                        local norm = cp:get_field("Normal")
+                        if (norm == nil or norm.y >= 0.72) and pos.y <= ref_y + 0.42 then
+                            -- Prefer floor surfaces close to player's feet height; penalize props/doorheaders above anchor_y
+                            local d = math.abs(pos.y - anchor_y) + (pos.y > anchor_y + 0.35 and 1.25 or 0.0)
+                            if d < best_score then
+                                best_score = d
+                                best_y = pos.y
+                            end
+                        end
+                    end
+                end
+            end)
+            if ok and best_y ~= nil then return best_y end
+        end
+    end
+
+    local hit, norm = cast_ray(p_from, p_to, true)
+    if hit and (norm == nil or norm.y >= 0.72) and hit.y <= ref_y + 0.42 then
         return hit.y
     end
     return ref_y
@@ -694,9 +879,9 @@ end
 
 local function snap_ground_near_player(x, z, cur_y)
     local y = snap_ground(x, z, cur_y)
-    if player.pos and math.abs(y - player.pos.y) > 1.75 then
+    if player.pos and math.abs(y - player.pos.y) > 0.75 then
         local py = snap_ground(x, z, player.pos.y)
-        if math.abs(py - player.pos.y) < 1.25 then
+        if math.abs(py - player.pos.y) < 0.70 then
             return py
         end
     end
@@ -715,10 +900,10 @@ local function clamp_walkable_from_player(cand)
             local safe_d = math.max(0.4, hd - 0.65)
             local sx = player.pos.x + (dv.x / len) * safe_d
             local sz = player.pos.z + (dv.z / len) * safe_d
-            return Vector3f.new(sx, snap_ground(sx, sz, player.pos.y), sz)
+            return Vector3f.new(sx, snap_ground_near_player(sx, sz, player.pos.y), sz)
         end
     end
-    return Vector3f.new(cand.x, snap_ground(cand.x, cand.z, player.pos.y), cand.z)
+    return Vector3f.new(cand.x, snap_ground_near_player(cand.x, cand.z, player.pos.y), cand.z)
 end
 
 local function compute_vanguard_spot()
@@ -954,6 +1139,18 @@ local function spawn_step()
         grace.rest_rot[jn] = j:call("get_LocalRotation")
     end
     attach_weapons()
+    if cfg.use_navmesh and TYPE_NAVSURF then
+        local ns = root:call("getComponent(System.Type)", TYPE_NAVSURF) or root:call("createComponent(System.Type)", TYPE_NAVSURF)
+        if ns then
+            ns = ns:add_ref()
+            pcall(ns.call, ns, "set_MapName", "")
+            pcall(ns.call, ns, "set_AgentRad", 0.3)
+            pcall(ns.call, ns, "set_AgentHeight", 2.0)
+            pcall(ns.call, ns, "set_Enabled", true)
+            pcall(ns.call, ns, "start")
+            grace.nav_surf = ns
+        end
+    end
     grace.pos = spawn_pos
     grace.vel = Vector3f.new(0, 0, 0)
     grace.yaw = math.atan((player.rot * Vector3f.new(0, 0, 1)).x, (player.rot * Vector3f.new(0, 0, 1)).z)
@@ -1012,23 +1209,74 @@ local function trigger_shot_sound()
 end
 
 -------------------------------------------------------------------------------------------------
--- Enemy collection, stealth/stagger awareness, aggro, melee & HP system
+-- Bone-based enemy aim, barrier LOS, stealth/stagger, Survivor/Bodyguard, melee & HP system
 -------------------------------------------------------------------------------------------------
-local function has_line_of_sight(epos)
+local AIM_CHEST_NAMES = { "Spine_2", "Spine_1", "Spine_0", "Spine", "spine_2", "spine_1" }
+local AIM_HEAD_NAMES = { "Head_0", "Head", "head", "Neck" }
+local AIM_HIP_NAMES = { "Hip", "COG", "hip", "pelvis" }
+
+local function get_enemy_joints(go)
+    local addr = go:get_address()
+    local cached = grace.enemy_joints[addr]
+    if cached ~= nil then return cached end
+    local res = { chest = nil, head = nil, hip = nil }
+    local ok, tr = pcall(go.call, go, "get_Transform")
+    if ok and tr then
+        local by_name = {}
+        for _, j in ipairs(elements(tr:call("get_Joints"))) do
+            local jn = j:call("get_Name")
+            if jn then by_name[jn] = j end
+        end
+        for _, n in ipairs(AIM_CHEST_NAMES) do if by_name[n] then res.chest = by_name[n]; break end end
+        for _, n in ipairs(AIM_HEAD_NAMES) do if by_name[n] then res.head = by_name[n]; break end end
+        for _, n in ipairs(AIM_HIP_NAMES) do if by_name[n] then res.hip = by_name[n]; break end end
+    end
+    if grace.enemy_joints_n > 96 then
+        grace.enemy_joints = {}
+        grace.enemy_joints_n = 0
+    end
+    grace.enemy_joints[addr] = res
+    grace.enemy_joints_n = grace.enemy_joints_n + 1
+    return res
+end
+
+local function has_line_of_sight(from_pt, target_pt, enemy_addr)
     if not cfg.los_check then return true end
-    local from = Vector3f.new(grace.pos.x, grace.pos.y + 1.35, grace.pos.z)
-    local to = Vector3f.new(epos.x, epos.y + 1.25, epos.z)
-    local hit = wall_ray(from, to)
-    if hit == nil then return true end
-    local total_d = (to - from):length()
-    local hit_d = (hit - from):length()
-    return hit_d >= total_d - 1.35
+    local hit, _ = cast_ray_barrier(from_pt, target_pt, grace.root and grace.root:get_address() or 0, enemy_addr or 0)
+    return hit == nil
+end
+
+local function analyze_enemy_aim(ego, epos, kind, eye_from)
+    local addr = ego:get_address()
+    local js = get_enemy_joints(ego)
+    local cp = js.chest and js.chest:call("get_Position")
+    local hp = js.head and js.head:call("get_Position")
+    local gp = js.hip and js.hip:call("get_Position")
+    local low_kind = (kind == "cp_C750" or kind == "cp_B050")
+    local down = (not low_kind) and cp ~= nil and (cp.y - epos.y) < 0.72
+    local fallback = Vector3f.new(epos.x, epos.y + (low_kind and 0.45 or (down and 0.35 or 1.25)), epos.z)
+    local order = (cfg.ai_personality == 2) and { hp, cp, gp, fallback } or { cp, hp, gp, fallback }
+    if eye_from == nil then
+        for _, pt in ipairs(order) do
+            if pt then return pt, down, true end
+        end
+        return fallback, down, true
+    end
+    for _, pt in ipairs(order) do
+        if pt and has_line_of_sight(eye_from, pt, addr) then
+            return pt, down, true
+        end
+    end
+    return cp or hp or gp or fallback, down, false
 end
 
 local function collect_nearby_enemies(t_now)
     if player.cm == nil or grace.pos == nil then return {} end
     local list = player.cm:call("get_EnemyContextList")
     if list == nil then return {} end
+    local eye_from = Vector3f.new(grace.pos.x, grace.pos.y + 1.38, grace.pos.z)
+    local cam_pos, cam_dir = player.cam_pos, player.cam_dir
+    local best_cam_addr, best_cam_score = 0, 999.0
     local found = {}
     local n = list:call("get_Count") or 0
     local max_r2 = cfg.engage_range * cfg.engage_range
@@ -1045,6 +1293,7 @@ local function collect_nearby_enemies(t_now)
                 if math.abs(dg.y) < 4.5 and d2 < max_r2 then
                     local addr = ego:get_address()
                     local ok_k, kind = pcall(function() return ctx:call("get_KindID"):call("ToString") end)
+                    kind = ok_k and kind or "enemy"
                     local upd = ctx:call("get_CharacterUpdaterBase")
                     local td = upd and upd:call("get_ThinkDriver")
                     local ok_rr, r_ratio = pcall(hp.call, hp, "get_ReactionHPRatio")
@@ -1060,6 +1309,27 @@ local function collect_nearby_enemies(t_now)
                             alerted = (agg_exp ~= nil and t_now < agg_exp) or (not player.crouched and math.sqrt(d2) < 4.2)
                         end
                     end
+                    local aim_pos, is_down, has_los = analyze_enemy_aim(ego, epos, kind, eye_from)
+                    local dp = player.pos and (epos - player.pos):length() or 99.0
+                    local dg_len = math.sqrt(d2)
+                    if cam_pos and cam_dir and dp < 25.0 then
+                        local vc = aim_pos - cam_pos
+                        local clen = vc:length()
+                        if clen > 0.5 then
+                            local dot = (vc.x * cam_dir.x + vc.y * cam_dir.y + vc.z * cam_dir.z) / clen
+                            if dot > 0.94 then
+                                local cscore = (1.0 - dot) * 40.0 + clen * 0.12
+                                if cscore < best_cam_score then
+                                    best_cam_score = cscore
+                                    best_cam_addr = addr
+                                end
+                            end
+                        end
+                    end
+                    local score = math.min(dg_len, dp * 0.85)
+                    if is_down then score = score + 4.5 end
+                    if dp < 1.8 then score = 0.0 end
+                    if grace.focus_addr == addr then score = -10.0 end
                     found[#found + 1] = {
                         ctx = ctx,
                         go = ego,
@@ -1069,24 +1339,60 @@ local function collect_nearby_enemies(t_now)
                         hp = hp,
                         cur = cur,
                         pos = epos,
-                        dist = math.sqrt(d2),
-                        kind = ok_k and kind or "enemy",
+                        aim_pos = aim_pos,
+                        down = is_down,
+                        has_los = has_los,
+                        dist = dg_len,
+                        dist_player = dp,
+                        kind = kind,
                         staggered = staggered,
                         alerted = alerted,
+                        score = score,
                     }
                 end
             end
         end
     end
-    table.sort(found, function(a, b) return a.dist < b.dist end)
+    player.aim_enemy_addr = best_cam_addr
+    if player.aim_enemy_addr ~= 0 then
+        for _, e in ipairs(found) do
+            if e.addr == player.aim_enemy_addr and e.addr ~= grace.focus_addr then
+                e.score = e.score * 0.55
+            end
+        end
+    end
+    table.sort(found, function(a, b) return a.score < b.score end)
     return found
 end
 
-local function find_shoot_target(enemies)
+local function find_shoot_target(enemies, t_now)
+    if grace.order_fire == 2 then return nil end
+    local survivor = (cfg.ai_personality == 2)
     for _, e in ipairs(enemies) do
-        if e.alerted and has_line_of_sight(e.pos) then
-            return e
+        local allow = e.alerted and e.has_los
+        if allow and survivor then
+            local danger = e.dist_player < 2.5 or e.dist < 2.2
+            if not danger and e.down and e.dist > 5.0 then
+                allow = false
+            elseif not danger and e.dist > 11.0 then
+                allow = false
+            end
         end
+        if allow then
+            if e.addr == grace.focus_addr then return e end
+            if grace.focus_addr == 0 or not enemies[1] then return e end
+        end
+    end
+    -- Fallback if focus target wasn't in LOS
+    if grace.focus_addr ~= 0 then
+        for _, e in ipairs(enemies) do
+            if e.alerted and e.has_los and not (survivor and e.down and e.dist > 5.0 and e.dist_player >= 2.5) then
+                return e
+            end
+        end
+    end
+    if grace.focus_addr ~= 0 and t_now > 0 then
+        grace.focus_addr = 0
     end
     return nil
 end
@@ -1309,8 +1615,9 @@ local function update_grab_and_melee(enemies, t_now, dt)
 
     -- Ranged enemy hits when invincibility is OFF (cp_C600 armed enemies)
     if not cfg.invincible and t_now - grace.last_ranged_hit >= 1.9 then
+        local eye_from = Vector3f.new(grace.pos.x, grace.pos.y + 1.38, grace.pos.z)
         for _, e in ipairs(enemies) do
-            if e.kind == "cp_C600" and e.dist > 2.2 and e.dist < 16.0 and has_line_of_sight(e.pos) then
+            if e.kind == "cp_C600" and e.dist > 2.2 and e.dist < 16.0 and has_line_of_sight(eye_from, e.aim_pos, e.addr) then
                 grace.last_ranged_hit = t_now
                 if apply_grace_damage(65, t_now) then return true end
                 grace.grab_state = "flinch"
@@ -1321,10 +1628,10 @@ local function update_grab_and_melee(enemies, t_now, dt)
         end
     end
 
-    -- Priority 1: Partner melee / stagger finisher against close or staggered enemies!
+    -- Priority 1: Partner melee / stagger finisher against close, staggered, or Survivor-downed enemies!
     local closest = enemies[1]
-    if cfg.combat_enabled and cfg.melee_enabled and closest.alerted and t_now >= grace.melee_cooldown_until then
-        if closest.staggered and closest.dist < 2.35 then
+    if cfg.combat_enabled and cfg.melee_enabled and grace.order_fire ~= 2 and closest.alerted and t_now >= grace.melee_cooldown_until then
+        if (closest.staggered or (cfg.ai_personality == 2 and closest.down)) and closest.dist < 2.35 then
             return execute_melee_attack(closest, true, t_now)
         elseif closest.dist < 1.85 and (t_now >= grace.grab_cooldown_until or closest.dist < 1.45) then
             return execute_melee_attack(closest, false, t_now)
@@ -1357,7 +1664,7 @@ local function update_grab_and_melee(enemies, t_now, dt)
 end
 
 -------------------------------------------------------------------------------------------------
--- Autonomous navigation, wall collision & cp_C600-style tactical spacing
+-- Navigation Mesh (via.navigation.NavigationSurface), Trail Breadcrumbs, Line-of-Fire & Tactical AI
 -------------------------------------------------------------------------------------------------
 local function is_step_blocked(px, py, pz, nx, nz, reach)
     for _, h in ipairs({ 0.65, 1.25 }) do
@@ -1387,16 +1694,173 @@ local function steer_around_obstacles(desired_dir)
     return Vector3f.new(fx, 0, fz)
 end
 
+local function nav_query_next(goal, t_now, enemies)
+    if not cfg.use_navmesh or grace.pos == nil or goal == nil then
+        grace.nav_active = false
+        return nil
+    end
+    local dx_g, dz_g = goal.x - grace.pos.x, goal.z - grace.pos.z
+    if (dx_g * dx_g + dz_g * dz_g) < 3.2 and math.abs(goal.y - grace.pos.y) < 0.9 then
+        grace.nav_active = false
+        return nil
+    end
+    local need_replan = grace.nav_path == nil or (t_now - grace.nav_at) > 0.45
+    if not need_replan and grace.nav_goal then
+        local gdx, gdy, gdz = goal.x - grace.nav_goal.x, goal.y - grace.nav_goal.y, goal.z - grace.nav_goal.z
+        if (gdx * gdx + gdz * gdz) > 1.25 or math.abs(gdy) > 0.8 then need_replan = true end
+    end
+    if need_replan then
+        grace.nav_at = t_now
+        grace.nav_goal = Vector3f.new(goal.x, goal.y, goal.z)
+        grace.nav_path = nil
+        grace.nav_idx = 1
+        local ns = grace.nav_surf
+        local rep = grace.nav_rep
+        if rep == nil then
+            local r = sdk.create_instance("via.navigation.PathQueryReport", true)
+            if r then rep = r:add_ref_permanent(); grace.nav_rep = rep end
+        end
+        local function try_surf(surf)
+            if surf == nil or rep == nil then return false end
+            local ok = pcall(surf.call, surf, "queryPathSync(via.vec3, via.vec3, via.navigation.PathQueryReport)", grace.pos, goal, rep)
+            return ok and rep:call("get_Exist") == true
+        end
+        local ok_nav = try_surf(ns)
+        if not ok_nav and enemies then
+            for _, e in ipairs(enemies) do
+                local ens = e.go and e.go:call("getComponent(System.Type)", TYPE_NAVSURF)
+                if ens and try_surf(ens) then ok_nav = true; break end
+            end
+        end
+        if ok_nav then
+            local ok_pi, pi = pcall(rep.call, rep, "get_PathInfo")
+            local lc = ok_pi and pi and pi:call("getLinkCount") or 0
+            if lc > 0 then
+                local pts = {}
+                for i = 0, math.min(lc - 1, 64) do
+                    local lk = pi:call("getLink", i)
+                    local nd = lk and lk:call("queryToNode")
+                    local pt = nd and nd:call("get_Pos")
+                    if pt then
+                        local last = pts[#pts]
+                        if last == nil or ((pt.x - last.x)^2 + (pt.z - last.z)^2) > 0.16 then
+                            pts[#pts + 1] = Vector3f.new(pt.x, pt.y, pt.z)
+                        end
+                    end
+                end
+                pts[#pts + 1] = goal
+                if #pts > 0 then
+                    grace.nav_path = pts
+                    grace.nav_idx = 1
+                end
+            end
+        end
+    end
+    local path = grace.nav_path
+    if path == nil then
+        grace.nav_active = false
+        return nil
+    end
+    while grace.nav_idx < #path do
+        local cur = path[grace.nav_idx]
+        local nxt = path[grace.nav_idx + 1]
+        local cd2 = (cur.x - grace.pos.x)^2 + (cur.z - grace.pos.z)^2
+        local cdy = math.abs(cur.y - grace.pos.y)
+        local nd2 = (nxt.x - grace.pos.x)^2 + (nxt.z - grace.pos.z)^2
+        local cn2 = (nxt.x - cur.x)^2 + (nxt.z - cur.z)^2
+        if (cd2 < 0.49 and cdy < 1.2) or nd2 < cn2 then
+            grace.nav_idx = grace.nav_idx + 1
+        else
+            break
+        end
+    end
+    grace.nav_active = true
+    return path[grace.nav_idx]
+end
+
+local function trail_next_point(from_pos)
+    if not cfg.use_trail or player.trail == nil or #player.trail == 0 then return nil end
+    local t = player.trail
+    local near_i, near_d2 = nil, 1e9
+    for i, p in ipairs(t) do
+        local dx, dz = p.x - from_pos.x, p.z - from_pos.z
+        local d2 = dx * dx + dz * dz
+        if d2 < near_d2 then near_i, near_d2 = i, d2 end
+    end
+    if near_i and near_d2 < 16.0 then
+        for _ = 1, near_i - 1 do table.remove(t, 1) end
+        while #t > 1 do
+            local dx, dz = t[1].x - from_pos.x, t[1].z - from_pos.z
+            if (dx * dx + dz * dz) < 0.64 then table.remove(t, 1) else break end
+        end
+        if t[1] then return Vector3f.new(t[1].x, t[1].y, t[1].z) end
+    end
+    return nil
+end
+
+local function compute_dodge_from_player()
+    if not cfg.dodge_player_fire or not player.aiming or player.cam_pos == nil or player.cam_dir == nil or grace.pos == nil then
+        return nil
+    end
+    local qx = grace.pos.x - player.cam_pos.x
+    local qy = (grace.pos.y + 1.15) - player.cam_pos.y
+    local qz = grace.pos.z - player.cam_pos.z
+    local dx, dy, dz = player.cam_dir.x, player.cam_dir.y, player.cam_dir.z
+    local along = qx * dx + qy * dy + qz * dz
+    if along < 0.8 or along > 22.0 then return nil end
+    local px, py, pz = qx - dx * along, qy - dy * along, qz - dz * along
+    local perp2 = px * px + py * py + pz * pz
+    if perp2 >= 0.56 then return nil end
+    local sx, sz = dz, -dx
+    local sl = math.sqrt(sx * sx + sz * sz)
+    if sl < 0.01 then return nil end
+    sx, sz = sx / sl, sz / sl
+    if sx * px + sz * pz < 0 then sx, sz = -sx, -sz end
+    return Vector3f.new(grace.pos.x + sx * 1.65, grace.pos.y, grace.pos.z + sz * 1.65), true
+end
+
+local function is_player_in_line_of_fire(target_pt)
+    if not cfg.dodge_player_fire or player.pos == nil or grace.pos == nil or target_pt == nil then
+        return false, nil
+    end
+    local ex, ey, ez = grace.pos.x, grace.pos.y + 1.38, grace.pos.z
+    local dx, dy, dz = target_pt.x - ex, target_pt.y - ey, target_pt.z - ez
+    local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if len < 0.4 then return false, nil end
+    dx, dy, dz = dx / len, dy / len, dz / len
+    local lx, ly, lz = player.pos.x - ex, (player.pos.y + 1.0) - ey, player.pos.z - ez
+    local along = lx * dx + ly * dy + lz * dz
+    if along <= 0.1 or along >= len then return false, nil end
+    local px, py, pz = lx - dx * along, ly - dy * along, lz - dz * along
+    if (px * px + py * py + pz * pz) >= 0.46 then return false, nil end
+    local side = (dx * lz - dz * lx) > 0 and -1 or 1
+    local sx, sz = -dz * side, dx * side
+    local sl = math.sqrt(sx * sx + sz * sz)
+    if sl < 0.01 then return true, nil end
+    return true, Vector3f.new(grace.pos.x + (sx / sl) * 1.65, grace.pos.y, grace.pos.z + (sz / sl) * 1.65)
+end
+
 local function pick_goal_point(enemies, t_now)
     local f_pl = player.rot * Vector3f.new(0, 0, 1)
     local r_pl = player.rot * Vector3f.new(1, 0, 0)
     local dist_to_pl = (grace.pos - player.pos):length()
 
-    if dist_to_pl > cfg.leash_radius then
+    -- Order 2: Hold Position
+    if grace.order_move == 2 and grace.hold_pos then
+        local dh = (grace.hold_pos - grace.pos):length()
+        if dh > 1.4 then return grace.hold_pos, dh > 5.0 end
+    end
+
+    if grace.order_move ~= 2 and dist_to_pl > cfg.leash_radius then
         return compute_vanguard_spot(), true
     end
 
+    -- Dodge out of player's line of fire while player aims
+    local dodge_spot = compute_dodge_from_player()
+    if dodge_spot then return dodge_spot, false, "out of line of fire" end
+
     local closest = enemies[1]
+    local survivor = (cfg.ai_personality == 2)
     if closest and closest.alerted and closest.dist < cfg.engage_range then
         local ex, ez = closest.pos.x, closest.pos.z
         local to_e_x, to_e_z = ex - grace.pos.x, ez - grace.pos.z
@@ -1405,10 +1869,15 @@ local function pick_goal_point(enemies, t_now)
         local sx, sz = -nz, nx
 
         local goal
-        if cfg.melee_enabled and closest.staggered and closest.dist < 4.5 and t_now >= grace.melee_cooldown_until then
-            -- Rush toward staggered enemy for knife/hatchet finisher!
+        if cfg.melee_enabled and grace.order_fire ~= 2
+                and (closest.staggered or (survivor and closest.down and (not enemies[2] or enemies[2].dist > 5.5)))
+                and closest.dist < 5.0 and t_now >= grace.melee_cooldown_until then
             goal = Vector3f.new(ex - nx * 1.1, grace.pos.y, ez - nz * 1.1)
-        elseif not has_line_of_sight(closest.pos) and dist_to_pl < cfg.leash_radius * 0.90 then
+        elseif grace.order_move == 2 and grace.hold_pos then
+            goal = grace.hold_pos
+        elseif survivor and d < 3.5 then
+            goal = Vector3f.new(grace.pos.x - nx * 2.8 + sx * 0.6, grace.pos.y, grace.pos.z - nz * 2.8 + sz * 0.6)
+        elseif not closest.has_los and dist_to_pl < cfg.leash_radius * 0.90 then
             local side = ((math.floor(t_now * 0.35) % 2 == 0) and 1 or -1) * 2.8
             goal = Vector3f.new(grace.pos.x + sx * side + nx * 1.4, grace.pos.y, grace.pos.z + sz * side + nz * 1.4)
         elseif d < 2.2 and t_now < grace.grab_cooldown_until then
@@ -1417,19 +1886,25 @@ local function pick_goal_point(enemies, t_now)
         elseif d < 2.0 then
             local side = math.sin(t_now * 0.8) * 0.7
             goal = Vector3f.new(grace.pos.x + sx * side, grace.pos.y, grace.pos.z + sz * side)
-        elseif d > 7.5 and dist_to_pl < cfg.leash_radius * 0.85 then
+        elseif (d > 7.5 or grace.order_move == 3) and dist_to_pl < cfg.leash_radius * 0.85 then
             goal = Vector3f.new(grace.pos.x + nx * 2.4 + sx * 0.9, grace.pos.y, grace.pos.z + nz * 2.4 + sz * 0.9)
         else
             local strafe_sign = math.sin(t_now * 0.65)
             goal = Vector3f.new(grace.pos.x + sx * strafe_sign * 1.8, grace.pos.y, grace.pos.z + sz * strafe_sign * 1.8)
         end
-        local from_pl = goal - player.pos
-        local from_pl_xz = math.sqrt(from_pl.x * from_pl.x + from_pl.z * from_pl.z)
-        if from_pl_xz > cfg.leash_radius * 0.92 then
-            local scale = (cfg.leash_radius * 0.92) / from_pl_xz
-            goal = Vector3f.new(player.pos.x + from_pl.x * scale, grace.pos.y, player.pos.z + from_pl.z * scale)
+        if grace.order_move ~= 2 then
+            local from_pl = goal - player.pos
+            local from_pl_xz = math.sqrt(from_pl.x * from_pl.x + from_pl.z * from_pl.z)
+            if from_pl_xz > cfg.leash_radius * 0.92 then
+                local scale = (cfg.leash_radius * 0.92) / from_pl_xz
+                goal = Vector3f.new(player.pos.x + from_pl.x * scale, grace.pos.y, player.pos.z + from_pl.z * scale)
+            end
         end
-        return goal, false
+        return goal, (survivor and d < 2.0)
+    end
+
+    if grace.order_move == 2 and grace.hold_pos then
+        return grace.hold_pos, false
     end
 
     if grace.roam_pos == nil or t_now >= grace.roam_until or (grace.pos - grace.roam_pos):length() < 0.7 then
@@ -1440,6 +1915,69 @@ local function pick_goal_point(enemies, t_now)
         grace.roam_pos = clamp_walkable_from_player(cand)
     end
     return grace.roam_pos, false
+end
+
+local function show_toast(msg, t_now)
+    grace.toast_text = msg
+    grace.toast_until = (t_now or now()) + 2.5
+end
+
+local function set_order_move(mode, t_now)
+    grace.order_move = mode
+    if mode == 1 then
+        grace.focus_addr = 0
+        show_toast("Partner Order: Follow", t_now)
+    elseif mode == 2 then
+        grace.focus_addr = 0
+        grace.hold_pos = grace.pos and Vector3f.new(grace.pos.x, grace.pos.y, grace.pos.z) or (player.pos and Vector3f.new(player.pos.x, player.pos.y, player.pos.z))
+        show_toast("Partner Order: Hold Position", t_now)
+    elseif mode == 3 then
+        grace.focus_addr = player.aim_enemy_addr or 0
+        if grace.focus_addr == 0 and grace.pos and player.cm then
+            local tmp = collect_nearby_enemies(t_now or now())
+            if tmp[1] then grace.focus_addr = tmp[1].addr end
+        end
+        show_toast(grace.focus_addr ~= 0 and "Partner Order: Attack Target" or "Partner Order: Engage Nearest", t_now)
+    end
+end
+
+local function toggle_hold_fire(t_now)
+    grace.order_fire = (grace.order_fire == 2) and 1 or 2
+    show_toast(grace.order_fire == 2 and "Partner Order: Hold Fire" or "Partner Order: Free Fire", t_now)
+end
+
+local T_KB = sdk.find_type_definition("via.hid.Keyboard")
+
+local function kb_merged_device()
+    local kb = sdk.get_native_singleton("via.hid.Keyboard")
+    if kb == nil or T_KB == nil then return nil end
+    return sdk.call_native_func(kb, T_KB, "get_MergedDevice")
+end
+
+local function poll_order_hotkeys(t_now)
+    if not cfg.command_hotkeys or grace.state ~= "ready" or player.in_cutscene then
+        grace.wheel_open = false
+        return
+    end
+    local dev = kb_merged_device()
+    if dev == nil then
+        grace.wheel_open = false
+        return
+    end
+    local ok_g, g_val = pcall(dev.call, dev, "isDown", KEY_WHEEL)
+    local g_down = ok_g and g_val == true
+    grace.wheel_open = g_down
+    local pressed = {}
+    for _, vk in ipairs(KEY_HOTKEYS) do
+        local ok_k, kv = pcall(dev.call, dev, "isDown", vk)
+        local down = ok_k and kv == true
+        if down and not grace.key_prev[vk] then pressed[vk] = true end
+        grace.key_prev[vk] = down
+    end
+    if pressed[116] or (g_down and pressed[49]) then set_order_move(1, t_now) end -- F5 / G+1: Follow
+    if pressed[117] or (g_down and pressed[50]) then set_order_move(2, t_now) end -- F6 / G+2: Hold
+    if pressed[118] or (g_down and pressed[51]) then set_order_move(3, t_now) end -- F7 / G+3: Attack
+    if pressed[119] or (g_down and pressed[52]) then toggle_hold_fire(t_now) end  -- F8 / G+4: Hold/Free Fire
 end
 
 local function update_grace_ai(t_now)
@@ -1478,17 +2016,22 @@ local function update_grace_ai(t_now)
     local locked_in_action = update_grab_and_melee(enemies, t_now, dt)
     if not locked_in_action then
         local to_player = (player.pos - grace.pos):length()
-        local spot, urgent_leash = pick_goal_point(enemies, t_now)
-        local to_spot = spot - grace.pos
-        local horiz_dist = math.sqrt(to_spot.x * to_spot.x + to_spot.z * to_spot.z)
-
-        if to_player > cfg.teleport_dist then
+        local spot, urgent_leash, move_note = pick_goal_point(enemies, t_now)
+        if grace.order_move ~= 2 and to_player > cfg.teleport_dist then
             grace.pos = compute_vanguard_spot()
             grace.vel = Vector3f.new(0, 0, 0)
             grace.strand_reset = 3
             grace.moving = false
             grace.running = false
+            grace.nav_path = nil
         else
+            local move_wp = nav_query_next(spot, t_now, enemies)
+            if move_wp == nil and grace.order_move ~= 2 and (urgent_leash or to_player > 5.0) then
+                move_wp = trail_next_point(grace.pos)
+            end
+            local steer_target = move_wp or spot
+            local to_spot = steer_target - grace.pos
+            local horiz_dist = math.sqrt(to_spot.x * to_spot.x + to_spot.z * to_spot.z)
             local desired_vel = Vector3f.new(0, 0, 0)
             local want_run = false
             if horiz_dist > 0.45 then
@@ -1553,24 +2096,41 @@ local function update_grace_ai(t_now)
             end
         end
 
-        local threat = (cfg.combat_enabled and enemies[1] and enemies[1].alerted) and enemies[1] or nil
-        local shoot_tgt = threat and find_shoot_target(enemies) or nil
+        local threat = (cfg.combat_enabled and grace.order_fire ~= 2 and enemies[1] and enemies[1].alerted) and enemies[1] or nil
+        local shoot_tgt = threat and find_shoot_target(enemies, t_now) or nil
+        local lof_blocked, lof_dodge = false, nil
+        if shoot_tgt and shoot_tgt.aim_pos then
+            lof_blocked, lof_dodge = is_player_in_line_of_fire(shoot_tgt.aim_pos)
+            if lof_blocked and lof_dodge then
+                local sd = lof_dodge - grace.pos
+                local sdl = math.sqrt(sd.x * sd.x + sd.z * sd.z)
+                if sdl > 0.1 and not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, sd.x / sdl, sd.z / sdl, 0.85) then
+                    grace.pos = Vector3f.new(
+                        grace.pos.x + (sd.x / sdl) * cfg.move_speed * 0.55 * dt,
+                        grace.pos.y,
+                        grace.pos.z + (sd.z / sdl) * cfg.move_speed * 0.55 * dt)
+                end
+            end
+        end
         local track = shoot_tgt or threat
         local desired_yaw = grace.yaw
         local want_aim = false
 
         if track then
-            local td = track.pos - grace.pos
+            local aim_pt = track.aim_pos or track.pos
+            local td = aim_pt - grace.pos
             desired_yaw = math.atan(td.x, td.z)
             local hd = math.max(0.5, math.sqrt(td.x * td.x + td.z * td.z))
-            grace.aim_pitch = math.max(-0.45, math.min(0.45, math.atan(td.y, hd)))
-            grace.target_id = string.format("%s (%d HP)", track.kind, track.cur)
+            local ey = aim_pt.y - (grace.pos.y + 1.38)
+            grace.aim_pitch = math.max(-0.48, math.min(0.48, math.atan(ey, hd)))
+            grace.target_id = lof_blocked and "player in line of fire"
+                or (move_note or string.format("%s (%d HP%s)", track.kind, track.cur, track.down and ", down" or ""))
             grace.target_hp = track.cur
-            grace.vigilance_pos = track.pos
+            grace.vigilance_pos = aim_pt
             grace.vigilance_until = t_now + 2.5
             want_aim = true
 
-            if shoot_tgt and grace.l1_mode ~= "reload" and t_now >= grace.burst_pause_until
+            if shoot_tgt and not lof_blocked and grace.l1_mode ~= "reload" and t_now >= grace.burst_pause_until
                     and math.abs(wrap_angle(desired_yaw - grace.yaw)) < 0.35 then
                 if grace.burst_left <= 0 then
                     grace.burst_left = 2 + (math.floor(t_now * 10) % 3)
@@ -1594,7 +2154,8 @@ local function update_grace_ai(t_now)
             grace.aim_pitch = 0
             want_aim = true
         else
-            grace.target_id = (enemies[1] and not enemies[1].alerted) and "stealth (holding fire)" or "none"
+            grace.target_id = grace.order_fire == 2 and "hold fire (order)"
+                or ((enemies[1] and not enemies[1].alerted) and "stealth (holding fire)" or (move_note or "none"))
             grace.target_hp = 0
             grace.aim_pitch = 0
             grace.burst_left = 0
@@ -1721,6 +2282,7 @@ end
 re.on_pre_application_entry("UpdateBehavior", function()
     local t_now = now()
     update_player_state()
+    poll_order_hotkeys(t_now)
     if pending_lmd_scene ~= nil and player.go == nil then
         local sc = pending_lmd_scene
         pending_lmd_scene = nil
@@ -1761,9 +2323,32 @@ local function draw_world_hp_bar(anchor_3d, ratio)
     pcall(draw.outline_rect, x - 1, y - 1, w + 2, h + 2, 0xCCFFFFFF)
 end
 
+local function draw_command_wheel()
+    if not grace.wheel_open or grace.state ~= "ready" then return end
+    local ok_ds, ds = pcall(imgui.get_display_size)
+    local cx = (ok_ds and ds) and (ds.x * 0.5) or 960
+    local cy = (ok_ds and ds) and (ds.y * 0.5) or 540
+    pcall(draw.filled_circle, cx, cy, 138, 0xCC10141A, 40)
+    pcall(draw.outline_circle, cx, cy, 138, 0xEECCCCCC, 40)
+    pcall(draw.filled_circle, cx, cy, 42, 0xEE182028, 28)
+    pcall(draw.text, "ORDERS\n[1-4]", cx - 26, cy - 16, 0xFFFFFFFF)
+    local items = {
+        { lbl = "[1] Follow\n(F5)", x = cx - 34, y = cy - 115, act = grace.order_move == 1 },
+        { lbl = "[2] Hold\n(F6)", x = cx + 52, y = cy - 14, act = grace.order_move == 2 },
+        { lbl = "[3] Attack\n(F7)", x = cx - 122, y = cy - 14, act = grace.order_move == 3 },
+        { lbl = grace.order_fire == 2 and "[4] Free Fire\n(F8)" or "[4] Hold Fire\n(F8)", x = cx - 44, y = cy + 68, act = grace.order_fire == 2 },
+    }
+    for _, it in ipairs(items) do
+        pcall(draw.text, it.lbl, it.x, it.y, it.act and 0xFF66FF88 or 0xFFEEEEEE)
+    end
+end
+
 re.on_frame(function()
+    local t_now = now()
     if cfg.show_tag and grace.state == "ready" and grace.pos and grace.visible then
         local pname = grace.profile.label
+        local ord = grace.order_fire == 2 and " | Hold Fire"
+            or (grace.order_move == 2 and " | Hold" or (grace.order_move == 3 and " | Attack" or ""))
         local head = grace.joints["Head"] and grace.joints["Head"]:call("get_Position")
             or (grace.pos + Vector3f.new(0, 1.72, 0))
         local anchor = head + Vector3f.new(0, 0.25, 0)
@@ -1771,17 +2356,25 @@ re.on_frame(function()
             local status = grace.grab_state == "struggle" and "Grabbed - Invincible"
                 or (grace.grab_state == "cancel" and "Breaking Free"
                 or ((grace.grab_state == "melee" or grace.grab_state == "melee_upper") and "Melee" or "Invincible"))
-            pcall(draw.world_text, string.format("%s [%s]", pname, status), anchor, 0xFF88FFAA)
+            pcall(draw.world_text, string.format("%s [%s%s]", pname, status, ord), anchor, 0xFF88FFAA)
         else
             local ratio = math.max(0, math.min(1, grace.hp / math.max(1, cfg.max_hp)))
             local bars = math.floor(ratio * 10 + 0.5)
             local bar_str = string.rep("|", bars) .. string.rep(".", 10 - bars)
             local label = grace.dead and (pname .. " [DOWN - 0 HP]")
-                or string.format("%s [%d/%d HP] [%s]", pname, math.floor(grace.hp), cfg.max_hp, bar_str)
+                or string.format("%s [%d/%d HP] [%s]%s", pname, math.floor(grace.hp), cfg.max_hp, bar_str, ord)
             local col = grace.dead and 0xFF4444FF or (ratio > 0.55 and 0xFF66FF88 or (ratio > 0.25 and 0xFF44CCFF or 0xFF4455FF))
             pcall(draw.world_text, label, anchor, col)
             draw_world_hp_bar(anchor, ratio)
         end
+    end
+    draw_command_wheel()
+    if t_now < grace.toast_until and grace.toast_text ~= "" then
+        local ok_ds, ds = pcall(imgui.get_display_size)
+        local cx = (ok_ds and ds) and (ds.x * 0.5 - 95) or 860
+        pcall(draw.filled_rect, cx - 10, 48, 250, 28, 0xCC11161E)
+        pcall(draw.outline_rect, cx - 10, 48, 250, 28, 0xEE88FFAA)
+        pcall(draw.text, grace.toast_text, cx, 55, 0xFF88FFAA)
     end
 end)
 
@@ -1824,6 +2417,16 @@ re.on_draw_ui(function()
     c, cfg.enabled = imgui.checkbox("Enabled", cfg.enabled); changed = changed or c
     c, cfg.mode_scope = imgui.combo("Active Modes", cfg.mode_scope, MODE_SCOPE_LABELS); changed = changed or c
     c, cfg.partner_mode = imgui.combo("Partner Character", cfg.partner_mode, PARTNER_MODE_LABELS); changed = changed or c
+    c, cfg.ai_personality = imgui.combo("AI Personality", cfg.ai_personality, PERSONALITY_LABELS); changed = changed or c
+    local t_ui = now()
+    if imgui.button("Follow [F5]") then set_order_move(1, t_ui) end
+    imgui.same_line()
+    if imgui.button("Hold Pos [F6]") then set_order_move(2, t_ui) end
+    imgui.same_line()
+    if imgui.button("Attack Target [F7]") then set_order_move(3, t_ui) end
+    imgui.same_line()
+    if imgui.button((grace.order_fire == 2 and "Free Fire [F8]" or "Hold Fire [F8]")) then toggle_hold_fire(t_ui) end
+    imgui.separator()
     local prev_inv = cfg.invincible
     c, cfg.invincible = imgui.checkbox("Invincible Partner (no death)", cfg.invincible)
     if c then
@@ -1846,6 +2449,10 @@ re.on_draw_ui(function()
     c, cfg.zombie_aggro = imgui.checkbox("Zombies target Partner", cfg.zombie_aggro); changed = changed or c
     c, cfg.zombies_can_grab = imgui.checkbox("Zombies can grab Partner", cfg.zombies_can_grab); changed = changed or c
     c, cfg.use_motion = imgui.checkbox("Native RE9 2-layer animations", cfg.use_motion); changed = changed or c
+    c, cfg.use_navmesh = imgui.checkbox("NavMesh pathfinding (via.navigation)", cfg.use_navmesh); changed = changed or c
+    c, cfg.use_trail = imgui.checkbox("Follow player footsteps trail fallback", cfg.use_trail); changed = changed or c
+    c, cfg.dodge_player_fire = imgui.checkbox("Dodge player's line of fire", cfg.dodge_player_fire); changed = changed or c
+    c, cfg.command_hotkeys = imgui.checkbox("Command Wheel (Hold G + 1-4) & F5-F8", cfg.command_hotkeys); changed = changed or c
     c, cfg.sound_fx = imgui.checkbox("Gunshot sound FX", cfg.sound_fx); changed = changed or c
     c, cfg.los_check = imgui.checkbox("Line-of-sight check", cfg.los_check); changed = changed or c
     c, cfg.show_tag = imgui.checkbox("Show world name / HP tag", cfg.show_tag); changed = changed or c
@@ -1875,9 +2482,11 @@ re.on_draw_ui(function()
         player.chapter ~= "" and player.chapter or "none",
         tostring(player.is_lmd),
         tostring(player.in_cutscene)))
-    imgui.text(string.format("State: %s (%d parts, mot=%s) | L0=%s L1=%s (%.2f)",
-        grace.state, #grace.parts, tostring(grace.mot_ready), grace.l0_key, grace.l1_mode, grace.l1_blend))
-    imgui.text(string.format("Target: %s | Action: %s | Grabs: %d",
+    imgui.text(string.format("State: %s (%d parts, mot=%s, nav=%s, trail=%d)",
+        grace.state, #grace.parts, tostring(grace.mot_ready), tostring(grace.nav_active), #player.trail))
+    imgui.text(string.format("Order: %s (%s) | Target: %s | Action: %s | Grabs: %d",
+        ORDER_LABELS[grace.order_move] or "Follow",
+        grace.order_fire == 2 and "Hold Fire" or "Free Fire",
         grace.target_id, grace.grab_state, grace.grabs_survived))
     imgui.text(string.format("Stats: %d shots (%d/%d clip) | %d melee | %d kills | %s",
         grace.shots_fired, grace.shots_in_clip, cfg.clip_size, grace.melee_hits, grace.kills,
@@ -1894,5 +2503,7 @@ _G.grace_partner_lmd = {
     launch_lmd = schedule_lmd_launch,
     revive = revive_grace,
     damage = apply_grace_damage,
+    set_order = set_order_move,
+    toggle_hold_fire = toggle_hold_fire,
 }
 _G.re9_ai_partner = _G.grace_partner_lmd

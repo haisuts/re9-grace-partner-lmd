@@ -1,34 +1,31 @@
 # Changelog / История изменений
 
-## [3.0.0] - 2026-11-27
+## [4.0.0] - 2026-11-28
 ### English
-- **Full Main Campaign + Leon Must Die Support:** Added dual character profiles (`grace` `ch0200` and `leon` `ch0100`), `Active Modes` selector (`Campaign + LMD`, `Only LMD`, `Only Campaign`), and `Partner Character` selector (`Auto`, `Always Grace`, `Always Leon`). AI **Leon** automatically spawns in Grace's story chapters (`cp_A100`) with 12 modular body parts, `GpuStrandsDynamics` hair binding, handgun (`arm0007`), tactical hatchet (`arm0300`), and native `ch0100.motbank` playback.
-- **Close-Range Melee Attacks & Stagger Finishers:** Partners rush staggered enemies (`ReactionHPRatio <= 0.15` within `4.5 m`) or fight at close quarters (`< 1.85 m`), swapping `R_Wep` visuals between handgun and **Grace's combat knife** (`arm0303`, `ch0200_Knife00H` `1000` / `1103`) or **Leon's tactical hatchet** (`arm0300`, `ch0100_Axe00H` `1010` / `1040` / spin attack `1400`), plus `Body_Push_L` (`170`) shoves.
-- **Campaign Stealth Respect & Cutscene Auto-Hide:** Partners hold fire in Campaign stealth until enemies alert (`isFinding()`), and automatically hide when `TimelineEventMediator:get_IsPlayingCutScene()` is active.
-- **Ground-Snap Ceiling Fix:** Added `snap_ground_near_player` so partners never stay locked onto overhead roofs or awnings above the player's floor level.
+- **RE9 Native NavMesh Pathfinding (`via.navigation.NavigationSurface` + `PathQueryReport`):** Added native NavMesh path routing around rooms, furniture, doorways, and stairs, with fallback to enemy nav surfaces and obstacle whisker steering.
+- **Player Footstep Trail Breadcrumbs (`update_trail`):** Records up to 80 recent player path waypoints so the AI partner follows cleanly through tight doorways and corridors.
+- **Line-of-Fire Dodging:** Steps out of the player's camera aim corridor when aiming (`get_IsHolding()` + primary camera `WorldMatrix`), and pauses fire / strafes aside when the player crosses the partner's line of fire.
+- **Bone-Targeted Aiming & Barrier Filtering:** Sequentially checks `Spine_2` → `Head_0`/`Head` → `Hip` joints, detects downed enemies (`chest.y - root.y < 0.72`), and filters blocked shots behind closed doors, windows, grates, or bars via `enableAllHits` raycasts.
+- **AI Personalities (`Bodyguard` vs `Survivor`) & Quick Command Wheel:** Added `Bodyguard` (aggressive cover, tracks player's aim target) and `Survivor` (kites close threats `< 3.5 m`, conserves ammo on distant downed enemies, prioritizes headshots & melee finishes), plus Command Wheel (**Hold `G` + `1–4`**) and instant hotkeys **`F5`** (`Follow`), **`F6`** (`Hold Position`), **`F7`** (`Attack Target`), **`F8`** (`Hold / Free Fire`).
+- **Multi-Hit Floor Snap Fix:** Upgraded `snap_ground` to `enableAllHits` filtering surface normals `>= 0.72` closest to player floor height, fixing partners accidentally snapping onto doorframes or tall furniture.
+- Uses native `via.hid.Keyboard` (`get_MergedDevice:isDown`) for reliable input polling.
 
 ### Русский
-- **Поддержка всей Сюжетной кампании и Leon Must Die:** Добавлены профили **Грейс (`ch0200`)** и **Леона (`ch0100`)**, переключатель режимов `Active Modes` и выбор напарника (`Auto` / `Always Grace` / `Always Leon`). В сюжетных главах за Грейс (`cp_A100`) автоматически появляется ИИ **Леон** с 12 частями модели, физикой волос `GpuStrandsDynamics`, пистолетом (`arm0007`), топориком (`arm0300`) и анимациями `ch0100.motbank`.
-- **Ближний бой и добивания оглушённых врагов:** При сближении (`< 1.85 м`) и оглушении врагов (`ReactionHPRatio <= 0.15` в пределах `4.5 м`) напарник переключается на **боевой нож Грейс** (`arm0303`, `ch0200_Knife00H` `1000` / `1103`) или **тактический топор Леона** (`arm0300`, `ch0100_Axe00H` `1010` / `1040` / круговой удар `1400`), либо отталкивает врага (`Body_Push_L` `170`), нанося 1.35× урон при добивании.
-- **Стелс в Кампании и авто-скрытие в катсценах:** Напарник не нарушает стелс, пока враги не поднимут тревогу (`isFinding()`), и автоматически скрывается на время сюжетных роликов (`TimelineEventMediator:get_IsPlayingCutScene()`).
-- **Исправление привязки к полу:** Добавлен `snap_ground_near_player`, исключающий прилипание напарника к навесам и потолкам выше этажа игрока.
+- **Нативная навигация по NavMesh (`via.navigation.NavigationSurface` + `PathQueryReport`):** Прокладка пути по мешу карты в обход препятствий, дверных проёмов и лестниц с запасным переходом на лучи.
+- **«Хлебные крошки» по следам игрока:** Запись до 80 точек маршрута игрока для точного следования сквозь узкие двери и коридоры.
+- **Уклонение с линии огня игрока:** Напарник отходит в сторону от луча прицела игрока и не стреляет через спину игрока (смещается вбок).
+- **Прицел по костям и проверка барьеров:** Проверка видимости костей груди, головы (`Head_0`/`Head`) и таза, распознавание лежачих врагов и отсеивание целей за закрытыми дверями, окнами и решётками.
+- **Личности ИИ (`Bodyguard` / `Survivor`) и колесо приказов:** Добавлены режимы поведения (Телохранитель и Выживший с отступлением `< 3.5 м` и экономией патронов), колесо приказов (**зажать `G` + `1–4`**) и быстрые клавиши **`F5`–`F8`** (`Follow`, `Hold Position`, `Attack Target`, `Hold/Free Fire`).
+- **Фикс привязки к полу (`enableAllHits`):** Исправлено редкое зависание напарника на верхнем косяке дверных проёмов и высокой мебели.
+
+## [3.0.0] - 2026-11-27
+### English / Русский
+- Full Main Story Campaign + Leon Must Die support (`Auto` AI Grace w/ Leon, AI Leon `ch0100` w/ Grace), close-range knife/hatchet melee & stagger finishers (`arm0303`/`arm0300`), Campaign stealth respect, and cutscene auto-hide.
 
 ## [2.0.0] - 2026-11-26
-### English
-- Added one-click **Leon Must Die (LMD)** launcher (`LMD Stage` selector + `Launch Leon Must Die (LMD)` button).
-- Added **toggleable invincibility** (`Disable Invincibility (Show HP)` / `Enable Invincibility`), configurable `Max HP`, overhead 2D world HP bar + numeric label, ImGui progress bar, knockdown/death state at `0 HP`, and `Revive / Heal Grace` button.
-- Upgraded to native **2-layer `Handgun10M` + `Handgun10H`** animations (directional walk/run strafes, `Hold_Start_L0`, `Hold_Loop`, `Shoot`, `1200_Reload`, `Hold_End`) and `ch0200_Damage` grab/break-free/knockdown clips.
-- Upgraded AI to `cp_C600` human-NPC style tactical behavior: autonomous vanguard patrol within Leon's leash radius, smooth threat tracking, corner vigilance, lateral LOS flanking, and 2–4 round controlled bursts.
-- Fixed REFramework Sol2 `Quaternion.new(w, x, y, z)` ordering and switched physics collision/floor raycasts to `Layer = 0` with surface-normal filtering and wall sliding.
-- Added zombie aggro redirection (`TargetBlackboardUnit`) and invincible grab struggle / shove break-free.
-
-### Русский
-- Добавлен выбор главы и кнопка быстрого запуска режима **Leon Must Die (LMD)** с главного экрана и из игры.
-- Добавлена кнопка/чекбокс отключения бессмертия, система реального HP (`Max HP`), полоска здоровья в мире над Грейс и в меню, получение урона, нокдаун при `0 HP` и кнопка возрождения.
-- Внедрена полноценная **2-слойная анимация пистолета** (`Handgun10M` + `Handgun10H`, перезарядка `1200_Reload`) и анимации борьбы/освобождения/нокдауна из `ch0200_Damage`.
-- Переработан ИИ под поведение врагов-людей `cp_C600`: свободный выход вперёд в радиусе от Леона, плавный разворот на цель, бдительность у углов, фланговый обход и стрельба очередями.
-- Исправлен порядок аргументов `Quaternion.new(w, x, y, z)` и коллизия со стенами по `Layer = 0` со скольжением вдоль стен.
+### English / Русский
+- One-click LMD launcher, toggleable invincibility + real HP system with world/UI bars, 2-layer `Handgun10M`/`Handgun10H` + `Damage` animations, tactical `cp_C600` AI, and `Layer 0` wall sliding.
 
 ## [1.0.0] - 2026-11-26
 ### English / Русский
-- Initial standalone REFramework prototype spawning invincible Grace (`ch0200`) with `arm0400` handgun and basic follow/shoot logic in Leon Must Die mode.
+- Initial standalone REFramework prototype.
