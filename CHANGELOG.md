@@ -1,5 +1,32 @@
 # Changelog / История изменений
 
+## [4.1.1] - 2026-12-01
+### English
+- **Fixed Broken Aiming & Shooting Animations (Grace & Leon):**
+  - Replaced `MASK_UPPER_BODY = 201` (right fingers/wrist only) with RE9's real upper-body/arm aim mask `4` (`JointMaskID = 4`).
+  - Upgraded partner motion controller from 2 layers to **3 layers**: `Layer 1` holds `Hold_Loop (160)` (`Overwrite`, `JointMaskID = 4`), while `Layer 2` plays `1100_Shoot` with `BlendMode = 1 (AddBlend)` recoil overlay instead of overwriting `Layer 1` (eliminates arms folding overhead/down to knees when firing).
+  - Fixed head pitch additive joint lookup (`Head_0` fallback alongside `Head`).
+- **Fixed Wall/Floor Line-of-Sight & Stair Ground Snapping:**
+  - Switched `cast_ray` and `snap_ground` to single-arg `via.physics.System.castRay(CastRayQuery)` with `enableAllHits` + `disableInsideHits` filtering strictly **Layer 1** (`st*_COL` static architecture) and **Layer 8** (`e*_col` non-`cp_` props/doors), ignoring Layer 4/17/8 character hitboxes (`cp_*`) and Layer 6 trigger/decal zones (`DecalZone`, `Chap3_Probe`, `AnimatorFadeCollider`). Fixes both shooting through solid walls and self-blocking line-of-sight on open-room zombies.
+  - Lowered `snap_ground` walkable surface normal threshold from `0.72` to `0.45` with closest-to-player multi-hit floor selection and faster vertical climb tracking (`dt * 32`), preventing partners from falling beneath 45° staircases or floors.
+- **Eliminated Circling, Back-and-Forth Pacing & Missing Prefab Warnings:**
+  - Updated `nav_query_next` with NavMesh LOS string-pulling (looking up to 5 waypoints ahead) and hysteresis (`2.0 m` goal shift / `2.2 s` refresh instead of `0.60 s` resets back to micro-links).
+  - Removed the `compute_follow_spot()` (`-1.5 m`) vs idle `roam_pos` (`+2.4 m`) ping-pong, combat `math.sin` sideways orbiting, and `1.85 m / 2.2 m` melee tug-of-war; partners now calmly hold steady position once settled beside the player and only trigger melee in direct LOS (`closest.has_los`).
+  - Added `pfb_suffix = { ["41"] = "001", ["44"] = "001" }` for Leon (`ch0100`) slots `41`/`44`, eliminating `[Missing file]` REFramework warnings.
+
+### Русский
+- **Исправлены сломанные анимации прицеливания и стрельбы (Грейс и Леон):**
+  - Заменена ошибочная маска `MASK_UPPER_BODY = 201` (только пальцы/кисть правой руки) на реальную маску верха тела RE9 `JointMaskID = 4`.
+  - Контроллер анимаций расширен до **3 слоёв**: `Layer 1` удерживает прицельную стойку `Hold_Loop (160)` (`Overwrite`), а `Layer 2` накладывает `1100_Shoot` в режиме **`BlendMode = 1 (AddBlend)`** как аддитивную отдачу вместо перезаписи стойки (руки больше не задираются над головой и не складываются к коленям при выстреле).
+  - Исправлен поиск кости головы (`Head_0` с фоллбэком на `Head`).
+- **Исправлена стрельба сквозь стены, проверка целей и упор под лестницами:**
+  - Перевели рейкасты на 1-аргументный `castRay` с `enableAllHits` + `disableInsideHits` и строгой фильтрацией **только геометрии `Layer 1` и не-`cp_` `Layer 8`**: игнорируются коллайдеры игрока/зомби (`cp_*`) и невидимые триггеры (`Layer 6` `DecalZone`/`Probe`). Исправлена как стрельба сквозь стены, так и ложная блокировка огня об хитбокс самого зомби в чистом коридоре.
+  - Порог нормали пола в `snap_ground` снижен с `0.72` до `0.45` (поддерживает лестницы `~45°`) с выбором ближайшего к высоте игрока этажа и ускоренным подъёмом (`dt * 32`) — напарник больше не проваливается под лестницы и полы.
+- **Убраны беготня кругами/«туда-сюда» и `[Missing file]` при спавне Леона:**
+  - Добавлено сглаживание пути NavMesh (string-pulling по видимым узлам до 5 шагов вперёд) без сброса к началу каждые `0.60 с`.
+  - Убраны маятник между бегом вперёд на `+2.4 м` при остановке и отбегом за спину `-1.5 м`, боевое кружение `math.sin` и конфликт дистанций `1.85 / 2.2 м`; добавлена проверка `closest.has_los` перед ближним боем (без ударов ножом в воздух перед стеной).
+  - Добавлен `pfb_suffix = { ["41"] = "001", ["44"] = "001" }` для Леона (`ch0100`), убравший сообщения `[Missing file] ch0100_41_000.pfb` / `ch0100_44_000.pfb`.
+
 ## [4.1.0] - 2026-12-01
 ### English
 - **Major Performance Optimization (~0.15–0.30 ms/frame):**
