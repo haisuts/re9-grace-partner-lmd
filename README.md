@@ -14,8 +14,13 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 <a id="english"></a>
 ## English
 
-### Highlights (v4.0.0)
-- **RE9 Engine NavMesh Pathfinding + Player Trail Breadcrumbs:**
+### Highlights (v4.1.0)
+- **Ultra-Light Performance (~0.15–0.30 ms/frame) + Reliable Following:**
+  - Throttled enemy/bone/barrier raycasts (`0.14 s` cache, fast single-ray pre-screen, top-3 threat cap) and zero ground raycasts while stationary.
+  - Dynamic `compute_follow_spot()` tracks player movement seamlessly (`move_speed = 5.4 m/s`, early sprint catch-up at `2.4 m`), passes cleanly through narrow doorways (`0.85 m` lookahead), and automatically switches to **80-point player trail breadcrumbs** behind walls.
+- **Smooth Animations Overhaul:**
+  - Additive `Spine_1` / `Head` aim pitching over live `Motion` bones, forward-facing movement (`Walk_F` / `Run_F`) outside combat aiming (no moonwalking), velocity-synced Layer 0 speed, start/stop hysteresis, and forward lunge during melee strikes.
+- **RE9 Engine NavMesh Pathfinding (`via.navigation.NavigationSurface`):**
   - Attaches a native `via.navigation.NavigationSurface` (`PathQueryReport` / `PathInfo`) directly to your partner to navigate cleanly around rooms, furniture, doorways, and multi-floor stairs, with enemy-surface & whisker-ray fallback.
   - Records up to **80 player breadcrumb waypoints** so your partner accurately follows your route through tight corridors and doors without getting stuck.
   - Multi-hit `enableAllHits` floor snapping keeps partners locked cleanly onto walkable floors instead of climbing furniture or doorframes.
@@ -42,7 +47,7 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 ### Requirements & Installation
 1. Install **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) in your RE9 root directory.
-2. Download **`Grace_Partner_v4.0.0.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
+2. Download **`Grace_Partner_v4.1.0.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
 
 ---
 
@@ -51,7 +56,12 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 Автономный Lua-мод на базе **REFramework** для **Resident Evil Requiem (RE9)**, добавляющий умного **ИИ-напарника** сразу для всей **Сюжетной кампании** и режима **Leon Must Die (`OneSideL`)**: **Грейс Эшкрофт (`ch0200`)** сражается рядом с Леоном, а **Леон С. Кеннеди (`ch0100`)** прикрывает Грейс — с нативной навигацией по NavMesh RE9, прицелом по костям врага, ближним боем, уклонением с линии огня, личностями ИИ и колесом приказов.
 
-### Основные возможности (v4.0.0)
+### Основные возможности (v4.1.0)
+- **Высокая производительность (~0.15–0.30 мс/кадр) и надёжное следование:**
+  - Кэшированные рейкасты врагов/костей (`0.14 с`, топ-3 ближайшие угрозы) и ноль лишних проверок пола в покое.
+  - Динамическое следование за игроком (`5.4 м/с`, ранний спринт с `2.4 м`), прохождение стандартных дверей и мгновенный переход на маршрут по следам за стенами.
+- **Плавная переработка анимаций:**
+  - Аддитивный поворот спины/головы поверх живой анимации `Motion`, бег строго лицом вперёд вне прицела (`Walk_F` / `Run_F`), синхронизация скорости ног с движением, гистерезис переключений и подшаг в ближнем бою.
 - **Навигация по NavMesh движка RE9 + «хлебные крошки» за игроком:**
   - Использует нативный компонент `via.navigation.NavigationSurface` (`PathQueryReport` / `PathInfo`) для прокладки маршрутов в обход мебели, через двери и по лестницам (с фоллбэком на веерные лучи).
   - Запоминает до **80 точек пути игрока**, чтобы напарник точно повторял ваш маршрут в узких коридорах и дверных проёмах.
@@ -70,7 +80,7 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 ### Установка
 1. Установите **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) в корневую папку игры.
-2. Скачайте **`Grace_Partner_v4.0.0.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
+2. Скачайте **`Grace_Partner_v4.1.0.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
 
 ## Contributors & Credits / Авторы и благодарности
 - **Author / Автор:** **[haisuts](https://github.com/haisuts)** — project owner & contributor ([Contributors · haisuts/re9-coop-online](https://github.com/haisuts/re9-coop-online/graphs/contributors))

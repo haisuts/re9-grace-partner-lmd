@@ -20,12 +20,12 @@ local cfg = {
     zombie_aggro = true,       -- allow nearby zombies to target and chase partner
     zombies_can_grab = true,   -- zombies can lunge/grab partner
     costume = 1,               -- 1 = Default (00), 2 = Alt (01), 3 = Alt (02)
-    leash_radius = 12.0,       -- max autonomous roam distance ahead/around player (metres)
-    lead_distance = 4.2,       -- preferred scout offset ahead of player when exploring (metres)
+    leash_radius = 11.0,       -- max autonomous roam distance ahead/around player (metres)
+    lead_distance = 2.4,       -- preferred scout/standby offset near player when idle (metres)
     teleport_dist = 24.0,      -- emergency warp distance if partner gets separated
-    move_speed = 4.9,          -- max run speed (m/s)
+    move_speed = 5.4,          -- max run speed (m/s)
     engage_range = 18.0,       -- max enemy targeting distance (metres)
-    fire_interval = 0.72,      -- seconds between burst pauses
+    fire_interval = 0.68,      -- seconds between burst pauses
     clip_size = 12,            -- shots before tactical reload animation
     shot_damage = 185,         -- HitPoint damage per handgun shot
     reaction_damage = 95,      -- HitPoint stagger/reaction damage per shot
@@ -406,6 +406,9 @@ local player = {
     crouched = false,
     aiming = false,
     pos = nil,
+    prev_pos = nil,
+    prev_t = 0,
+    speed = 0.0,
     rot = nil,
     cam_pos = nil,
     cam_dir = nil,
@@ -457,7 +460,8 @@ local function update_player_state()
         player.pc, player.go, player.go_addr, player.sc = nil, nil, 0, nil
         player.kind, player.chapter = "", ""
         player.is_lmd, player.in_cutscene, player.crouched, player.aiming = false, false, false, false
-        player.pos, player.rot, player.cam_pos, player.cam_dir = nil, nil, nil, nil
+        player.pos, player.prev_pos, player.rot, player.cam_pos, player.cam_dir = nil, nil, nil, nil, nil
+        player.speed, player.prev_t = 0.0, 0
         player.aim_enemy_addr = 0
         player.trail = {}
         return false
@@ -471,6 +475,8 @@ local function update_player_state()
         local folder = go:call("get_Folder")
         local path = folder and folder:call("get_Path") or ""
         player.chapter = path:match("^MainGame/([^/]+)") or path
+        player.prev_pos = nil
+        player.speed = 0.0
         player.trail = {}
     end
     player.is_lmd = detect_lmd()
@@ -483,6 +489,21 @@ local function update_player_state()
     local tr = go:call("get_Transform")
     player.pos = tr and tr:call("get_Position")
     player.rot = tr and tr:call("get_Rotation")
+    local t_now = now()
+    if player.pos and player.prev_pos and t_now > player.prev_t then
+        local dt_p = t_now - player.prev_t
+        if dt_p >= 0.04 then
+            local dx, dz = player.pos.x - player.prev_pos.x, player.pos.z - player.prev_pos.z
+            local inst_spd = math.sqrt(dx * dx + dz * dz) / dt_p
+            player.speed = player.speed * 0.55 + math.min(7.0, inst_spd) * 0.45
+            player.prev_pos = Vector3f.new(player.pos.x, player.pos.y, player.pos.z)
+            player.prev_t = t_now
+        end
+    elseif player.pos then
+        player.prev_pos = Vector3f.new(player.pos.x, player.pos.y, player.pos.z)
+        player.prev_t = t_now
+        player.speed = 0.0
+    end
     local cam = sdk.get_primary_camera()
     local cwm = cam and cam:call("get_WorldMatrix")
     if cwm then
@@ -529,6 +550,8 @@ local grace = {
     mot_ready = false,
     mot_wait = 0,
     l0_key = "",
+    l0_switch_at = 0,
+    l0_speed = 1.0,
     l1_key = "",
     l1_blend = 0.0,
     l1_mode = "off",       -- off | hold_start | hold | shoot | reload | melee_upper
@@ -561,6 +584,16 @@ local grace = {
     vigilance_pos = nil,
     vigilance_until = 0,
     last_tick = 0,
+    -- Performance caches & profiler
+    enemies_cache = {},
+    enemies_scan_at = 0,
+    enemy_kinds = {},
+    enemy_kinds_n = 0,
+    steer_vec = nil,
+    steer_at = 0,
+    aggro_at = 0,
+    ground_checked = false,
+    tick_ms = 0.0,
     -- Roam / navigation state
     roam_pos = nil,
     roam_until = 0,
@@ -670,6 +703,17 @@ local function destroy_grace()
     grace.nav_goal = nil
     grace.nav_at = 0
     grace.nav_active = false
+    grace.enemies_cache = {}
+    grace.enemies_scan_at = 0
+    grace.enemy_kinds = {}
+    grace.enemy_kinds_n = 0
+    grace.steer_vec = nil
+    grace.steer_at = 0
+    grace.aggro_at = 0
+    grace.ground_checked = false
+    grace.tick_ms = 0.0
+    grace.l0_switch_at = 0
+    grace.l0_speed = 1.0
     grace.enemy_joints = {}
     grace.enemy_joints_n = 0
     grace.hold_pos = nil
@@ -830,8 +874,13 @@ local function snap_ground(x, z, ref_y)
     local p_to = Vector3f.new(x, ref_y - 2.4, z)
     local anchor_y = (player.pos and math.abs(player.pos.y - ref_y) < 1.8) and player.pos.y or ref_y
 
-    if M_CAST_RAY ~= nil then
-        if ray_query == nil then cast_ray(p_from, p_to, true) end
+    -- Fast path: single cheap raycast first; only escalate to enableAllHits if hit is suspiciously high above anchor floor
+    local hit, norm = cast_ray(p_from, p_to, true)
+    if hit and (norm == nil or norm.y >= 0.72) and hit.y <= anchor_y + 0.35 then
+        return hit.y
+    end
+
+    if M_CAST_RAY ~= nil and (hit == nil or hit.y > anchor_y + 0.35 or (norm and norm.y < 0.72)) then
         if all_hits_query == nil then
             local q = sdk.create_instance("via.physics.CastRayQuery", true)
             local res = sdk.create_instance("via.physics.CastRayResult", true)
@@ -850,13 +899,12 @@ local function snap_ground(x, z, ref_y)
                 pcall(all_hits_query.call, all_hits_query, "enableNearSort")
                 sdk.call_native_func(nil, T_PHYS, "castRay(via.physics.CastRayQuery, via.physics.CastRayResult)", all_hits_query, all_hits_result)
                 local n = all_hits_result:call("get_NumContactPoints") or 0
-                for i = 0, math.min(n - 1, 12) do
+                for i = 0, math.min(n - 1, 10) do
                     local cp = all_hits_result:call("getContactPoint(System.UInt32)", i)
                     if cp then
                         local pos = cp:get_field("Position")
-                        local norm = cp:get_field("Normal")
-                        if (norm == nil or norm.y >= 0.72) and pos.y <= ref_y + 0.42 then
-                            -- Prefer floor surfaces close to player's feet height; penalize props/doorheaders above anchor_y
+                        local nrm = cp:get_field("Normal")
+                        if (nrm == nil or nrm.y >= 0.72) and pos.y <= ref_y + 0.42 then
                             local d = math.abs(pos.y - anchor_y) + (pos.y > anchor_y + 0.35 and 1.25 or 0.0)
                             if d < best_score then
                                 best_score = d
@@ -870,7 +918,6 @@ local function snap_ground(x, z, ref_y)
         end
     end
 
-    local hit, norm = cast_ray(p_from, p_to, true)
     if hit and (norm == nil or norm.y >= 0.72) and hit.y <= ref_y + 0.42 then
         return hit.y
     end
@@ -909,15 +956,31 @@ end
 local function compute_vanguard_spot()
     local f = player.rot * Vector3f.new(0, 0, 1)
     local r = player.rot * Vector3f.new(1, 0, 0)
-    local p = player.pos + f * cfg.lead_distance + r * 1.4
+    local p = player.pos + f * cfg.lead_distance + r * 1.35
     local p_chest = Vector3f.new(player.pos.x, player.pos.y + 1.0, player.pos.z)
     if wall_ray(p_chest, Vector3f.new(p.x, player.pos.y + 1.0, p.z)) ~= nil then
-        p = player.pos + f * 2.2 + r * 1.5
+        p = player.pos - f * 1.45 + r * 1.15
         if wall_ray(p_chest, Vector3f.new(p.x, player.pos.y + 1.0, p.z)) ~= nil then
-            p = player.pos - f * 1.8 + r * 1.1
+            p = player.pos - f * 1.3
         end
     end
     return clamp_walkable_from_player(p)
+end
+
+local function compute_follow_spot()
+    local f = player.rot * Vector3f.new(0, 0, 1)
+    local r = player.rot * Vector3f.new(1, 0, 0)
+    local p_chest = Vector3f.new(player.pos.x, player.pos.y + 1.0, player.pos.z)
+    for _, cand in ipairs({
+        player.pos - f * 1.45 + r * 1.10,
+        player.pos - f * 1.45 - r * 1.10,
+        player.pos - f * 1.35,
+    }) do
+        if wall_ray(p_chest, Vector3f.new(cand.x, player.pos.y + 1.0, cand.z)) == nil then
+            return Vector3f.new(cand.x, player.pos.y, cand.z)
+        end
+    end
+    return Vector3f.new(player.pos.x - f.x * 1.1, player.pos.y, player.pos.z - f.z * 1.1)
 end
 
 -------------------------------------------------------------------------------------------------
@@ -963,18 +1026,30 @@ local function init_motion_layers()
     if not ok then grace.mot = nil end
 end
 
-local function set_layer0_motion(bank_type, bank_id, mot_id, wrap_mode, blend_frames, speed)
+local function set_layer0_motion(bank_type, bank_id, mot_id, wrap_mode, blend_frames, speed, t_now, force)
     if not cfg.use_motion or not grace.mot_ready or grace.layer0 == nil then return end
     local key = string.format("%d:%d:%d", bank_type, bank_id, mot_id)
-    if grace.l0_key == key then return end
+    local spd = speed or 1.0
+    if grace.l0_key == key then
+        if math.abs(spd - grace.l0_speed) > 0.05 then
+            grace.l0_speed = spd
+            pcall(grace.layer0.call, grace.layer0, "set_Speed", spd)
+        end
+        return
+    end
+    if not force and t_now and (t_now - grace.l0_switch_at) < 0.18 then
+        return
+    end
     grace.l0_key = key
+    grace.l0_switch_at = t_now or 0
+    grace.l0_speed = spd
     pcall(function()
         grace.layer0:call("set_LocalBankType", bank_type)
         grace.layer0:call("set_WrapMode", wrap_mode or 2)
-        grace.layer0:call("set_Speed", speed or 1.0)
+        grace.layer0:call("set_Speed", spd)
         grace.layer0:call(
             "changeMotion(System.UInt32, System.UInt32, System.Single, System.Single, via.motion.InterpolationMode, via.motion.InterpolationCurve)",
-            bank_id, mot_id, 0.0, blend_frames or 10.0, 1, 0)
+            bank_id, mot_id, 0.0, blend_frames or 12.0, 1, 0)
     end)
 end
 
@@ -994,13 +1069,20 @@ local function set_layer1_motion(bank_type, bank_id, mot_id, wrap_mode, blend_fr
     end)
 end
 
-local function pick_locomotion_motion()
+local function pick_locomotion_motion(is_aiming)
     if not grace.moving then
         return grace.target_hp > 0 and MOT_HG_COMBAT_IDLE or MOT_HG_IDLE_CAUTION
     end
     local vx, vz = grace.vel.x, grace.vel.z
     local speed_sq = vx * vx + vz * vz
-    if speed_sq < 0.01 then return MOT_HG_IDLE_CAUTION end
+    if speed_sq < 0.02 then
+        return grace.target_hp > 0 and MOT_HG_COMBAT_IDLE or MOT_HG_IDLE_CAUTION
+    end
+    -- Outside combat aiming, always walk/run forward cleanly while body yaws smoothly toward movement direction
+    if not is_aiming then
+        return grace.running and MOT_HG_RUN_F or MOT_HG_WALK_F
+    end
+
     local inv = 1.0 / math.sqrt(speed_sq)
     local nx, nz = vx * inv, vz * inv
     local fx, fz = math.sin(grace.yaw), math.cos(grace.yaw)
@@ -1009,18 +1091,21 @@ local function pick_locomotion_motion()
     local right_dot = nx * rx + nz * rz
 
     if grace.running then
-        if fwd_dot < -0.35 then
+        if fwd_dot < -0.45 then
             return right_dot >= 0 and MOT_HG_RUN_RB or MOT_HG_RUN_LB
-        elseif math.abs(right_dot) > math.abs(fwd_dot) * 1.15 then
+        elseif math.abs(right_dot) > math.abs(fwd_dot) * 1.45 and fwd_dot < 0.45 then
             return right_dot > 0 and MOT_HG_RUN_R or MOT_HG_RUN_L
         end
         return MOT_HG_RUN_F
     else
-        if math.abs(fwd_dot) >= math.abs(right_dot) then
-            return fwd_dot >= 0 and MOT_HG_WALK_F or MOT_HG_WALK_B
-        else
-            return right_dot >= 0 and MOT_HG_WALK_R or MOT_HG_WALK_L
+        if fwd_dot >= 0.42 then
+            return MOT_HG_WALK_F
+        elseif fwd_dot < -0.55 then
+            return MOT_HG_WALK_B
+        elseif math.abs(right_dot) > math.abs(fwd_dot) * 1.25 then
+            return right_dot > 0 and MOT_HG_WALK_R or MOT_HG_WALK_L
         end
+        return fwd_dot >= 0 and MOT_HG_WALK_F or MOT_HG_WALK_B
     end
 end
 
@@ -1242,6 +1327,13 @@ end
 
 local function has_line_of_sight(from_pt, target_pt, enemy_addr)
     if not cfg.los_check then return true end
+    -- Fast single-ray screen first: if nothing is hit at all, clear LOS without calling enableAllHits
+    local quick_hit, quick_norm = cast_ray(from_pt, target_pt, true)
+    if quick_hit == nil then return true end
+    local total_d = (target_pt - from_pt):length()
+    if (quick_hit - from_pt):length() >= total_d - 0.55 and (quick_norm == nil or quick_norm.y <= 0.72) then
+        return true
+    end
     local hit, _ = cast_ray_barrier(from_pt, target_pt, grace.root and grace.root:get_address() or 0, enemy_addr or 0)
     return hit == nil
 end
@@ -1270,10 +1362,35 @@ local function analyze_enemy_aim(ego, epos, kind, eye_from)
     return cp or hp or gp or fallback, down, false
 end
 
-local function collect_nearby_enemies(t_now)
+local function collect_nearby_enemies(t_now, force_scan)
     if player.cm == nil or grace.pos == nil then return {} end
+    if not force_scan and (t_now - grace.enemies_scan_at) < 0.14 then
+        local cached = grace.enemies_cache
+        local alive = {}
+        for idx, e in ipairs(cached) do
+            if e.ctx and not e.ctx:call("get_IsDead") then
+                local cur = e.hp and e.hp:call("get_CurrentHitPoint") or 0
+                if cur > 0 then
+                    e.cur = cur
+                    if idx <= 2 then
+                        e.pos = e.go:call("get_Transform"):call("get_Position")
+                        local dg = e.pos - grace.pos
+                        e.dist = math.sqrt(dg.x * dg.x + dg.z * dg.z)
+                        e.aim_pos = analyze_enemy_aim(e.go, e.pos, e.kind, nil)
+                    end
+                    alive[#alive + 1] = e
+                end
+            end
+        end
+        return alive
+    end
+    grace.enemies_scan_at = t_now
+
     local list = player.cm:call("get_EnemyContextList")
-    if list == nil then return {} end
+    if list == nil then
+        grace.enemies_cache = {}
+        return {}
+    end
     local eye_from = Vector3f.new(grace.pos.x, grace.pos.y + 1.38, grace.pos.z)
     local cam_pos, cam_dir = player.cam_pos, player.cam_dir
     local best_cam_addr, best_cam_score = 0, 999.0
@@ -1292,8 +1409,17 @@ local function collect_nearby_enemies(t_now)
                 local d2 = dg.x * dg.x + dg.z * dg.z
                 if math.abs(dg.y) < 4.5 and d2 < max_r2 then
                     local addr = ego:get_address()
-                    local ok_k, kind = pcall(function() return ctx:call("get_KindID"):call("ToString") end)
-                    kind = ok_k and kind or "enemy"
+                    local kind = grace.enemy_kinds[addr]
+                    if kind == nil then
+                        local ok_k, ks = pcall(function() return ctx:call("get_KindID"):call("ToString") end)
+                        kind = ok_k and ks or "enemy"
+                        if grace.enemy_kinds_n > 128 then
+                            grace.enemy_kinds = {}
+                            grace.enemy_kinds_n = 0
+                        end
+                        grace.enemy_kinds[addr] = kind
+                        grace.enemy_kinds_n = grace.enemy_kinds_n + 1
+                    end
                     local upd = ctx:call("get_CharacterUpdaterBase")
                     local td = upd and upd:call("get_ThinkDriver")
                     local ok_rr, r_ratio = pcall(hp.call, hp, "get_ReactionHPRatio")
@@ -1309,25 +1435,9 @@ local function collect_nearby_enemies(t_now)
                             alerted = (agg_exp ~= nil and t_now < agg_exp) or (not player.crouched and math.sqrt(d2) < 4.2)
                         end
                     end
-                    local aim_pos, is_down, has_los = analyze_enemy_aim(ego, epos, kind, eye_from)
                     local dp = player.pos and (epos - player.pos):length() or 99.0
                     local dg_len = math.sqrt(d2)
-                    if cam_pos and cam_dir and dp < 25.0 then
-                        local vc = aim_pos - cam_pos
-                        local clen = vc:length()
-                        if clen > 0.5 then
-                            local dot = (vc.x * cam_dir.x + vc.y * cam_dir.y + vc.z * cam_dir.z) / clen
-                            if dot > 0.94 then
-                                local cscore = (1.0 - dot) * 40.0 + clen * 0.12
-                                if cscore < best_cam_score then
-                                    best_cam_score = cscore
-                                    best_cam_addr = addr
-                                end
-                            end
-                        end
-                    end
                     local score = math.min(dg_len, dp * 0.85)
-                    if is_down then score = score + 4.5 end
                     if dp < 1.8 then score = 0.0 end
                     if grace.focus_addr == addr then score = -10.0 end
                     found[#found + 1] = {
@@ -1339,9 +1449,9 @@ local function collect_nearby_enemies(t_now)
                         hp = hp,
                         cur = cur,
                         pos = epos,
-                        aim_pos = aim_pos,
-                        down = is_down,
-                        has_los = has_los,
+                        aim_pos = epos,
+                        down = false,
+                        has_los = false,
                         dist = dg_len,
                         dist_player = dp,
                         kind = kind,
@@ -1353,15 +1463,42 @@ local function collect_nearby_enemies(t_now)
             end
         end
     end
+    table.sort(found, function(a, b) return a.score < b.score end)
+
+    -- Compute bone positions & raycast LOS ONLY for top 3 closest threats (massive FPS gain)
+    for idx = 1, math.min(#found, 3) do
+        local e = found[idx]
+        local aim_pos, is_down, has_los = analyze_enemy_aim(e.go, e.pos, e.kind, eye_from)
+        e.aim_pos = aim_pos
+        e.down = is_down
+        e.has_los = has_los
+        if is_down then e.score = e.score + 4.5 end
+        if cam_pos and cam_dir and e.dist_player < 25.0 then
+            local vc = aim_pos - cam_pos
+            local clen = vc:length()
+            if clen > 0.5 then
+                local dot = (vc.x * cam_dir.x + vc.y * cam_dir.y + vc.z * cam_dir.z) / clen
+                if dot > 0.94 then
+                    local cscore = (1.0 - dot) * 40.0 + clen * 0.12
+                    if cscore < best_cam_score then
+                        best_cam_score = cscore
+                        best_cam_addr = e.addr
+                    end
+                end
+            end
+        end
+    end
     player.aim_enemy_addr = best_cam_addr
     if player.aim_enemy_addr ~= 0 then
-        for _, e in ipairs(found) do
+        for idx = 1, math.min(#found, 3) do
+            local e = found[idx]
             if e.addr == player.aim_enemy_addr and e.addr ~= grace.focus_addr then
                 e.score = e.score * 0.55
             end
         end
+        table.sort(found, function(a, b) return a.score < b.score end)
     end
-    table.sort(found, function(a, b) return a.score < b.score end)
+    grace.enemies_cache = found
     return found
 end
 
@@ -1498,6 +1635,8 @@ end
 
 local function refresh_enemy_aggro(t_now)
     if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" or grace.dead then return end
+    if (t_now - grace.aggro_at) < 0.25 then return end
+    grace.aggro_at = t_now
     for _, td in ipairs(active_aggro_enemies) do
         pcall(redirect_think_target, td, t_now)
     end
@@ -1558,9 +1697,28 @@ local function update_grab_and_melee(enemies, t_now, dt)
 
     if grace.grab_state == "melee" or grace.grab_state == "melee_upper" then
         if grace.grab_state == "melee" then
-            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45)
+            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45, t_now, true)
         else
-            set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, MOT_HG_COMBAT_IDLE, 2, 6.0, 1.0)
+            local stepped = false
+            local tgt = enemies[1]
+            if tgt and (grace.grab_phase_until - t_now) > 0.30 then
+                local td = tgt.pos - grace.pos
+                local d_xz = math.sqrt(td.x * td.x + td.z * td.z)
+                grace.yaw = lerp_angle(grace.yaw, math.atan(td.x, td.z), math.min(1.0, dt * 14.0))
+                if d_xz > 1.05 and d_xz < 2.6 then
+                    local nx, nz = td.x / d_xz, td.z / d_xz
+                    if wall_ray(Vector3f.new(grace.pos.x, grace.pos.y + 0.9, grace.pos.z),
+                            Vector3f.new(grace.pos.x + nx * 0.65, grace.pos.y + 0.9, grace.pos.z + nz * 0.65)) == nil then
+                        local lunge_spd = 2.0
+                        grace.pos = Vector3f.new(grace.pos.x + nx * lunge_spd * dt, grace.pos.y, grace.pos.z + nz * lunge_spd * dt)
+                        set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, MOT_HG_WALK_F, 2, 6.0, 1.25, t_now, true)
+                        stepped = true
+                    end
+                end
+            end
+            if not stepped then
+                set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, MOT_HG_COMBAT_IDLE, 2, 6.0, 1.0, t_now, false)
+            end
         end
         if t_now >= grace.grab_phase_until then
             grace.grab_state = "none"
@@ -1676,22 +1834,31 @@ local function is_step_blocked(px, py, pz, nx, nz, reach)
     return nil, nil
 end
 
-local function steer_around_obstacles(desired_dir)
+local function steer_around_obstacles(desired_dir, t_now)
     if grace.pos == nil then return desired_dir end
     local len = math.sqrt(desired_dir.x * desired_dir.x + desired_dir.z * desired_dir.z)
     if len < 0.001 then return Vector3f.new(0, 0, 0) end
     local fx, fz = desired_dir.x / len, desired_dir.z / len
-    if not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, fx, fz, 1.35) then
-        return Vector3f.new(fx, 0, fz)
-    end
-    for _, ang in ipairs({ 0.70, -0.70, 1.40, -1.40, 2.00, -2.00 }) do
-        local c, s = math.cos(ang), math.sin(ang)
-        local dx, dz = fx * c - fz * s, fx * s + fz * c
-        if not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, dx, dz, 1.35) then
-            return Vector3f.new(dx, 0, dz)
+    if grace.steer_vec and t_now and (t_now - grace.steer_at) < 0.09 then
+        if (grace.steer_vec.fx * fx + grace.steer_vec.fz * fz) > 0.90 then
+            return Vector3f.new(grace.steer_vec.dx, 0, grace.steer_vec.dz)
         end
     end
-    return Vector3f.new(fx, 0, fz)
+    local reach = grace.running and 1.05 or 0.85
+    local rx, rz = fx, fz
+    if is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, fx, fz, reach) then
+        for _, ang in ipairs({ 0.55, -0.55, 1.05, -1.05, 1.55, -1.55 }) do
+            local c, s = math.cos(ang), math.sin(ang)
+            local dx, dz = fx * c - fz * s, fx * s + fz * c
+            if not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, dx, dz, reach) then
+                rx, rz = dx, dz
+                break
+            end
+        end
+    end
+    grace.steer_vec = { fx = fx, fz = fz, dx = rx, dz = rz }
+    grace.steer_at = t_now or now()
+    return Vector3f.new(rx, 0, rz)
 end
 
 local function nav_query_next(goal, t_now, enemies)
@@ -1704,10 +1871,10 @@ local function nav_query_next(goal, t_now, enemies)
         grace.nav_active = false
         return nil
     end
-    local need_replan = grace.nav_path == nil or (t_now - grace.nav_at) > 0.45
+    local need_replan = grace.nav_path == nil or (t_now - grace.nav_at) > 0.60
     if not need_replan and grace.nav_goal then
         local gdx, gdy, gdz = goal.x - grace.nav_goal.x, goal.y - grace.nav_goal.y, goal.z - grace.nav_goal.z
-        if (gdx * gdx + gdz * gdz) > 1.25 or math.abs(gdy) > 0.8 then need_replan = true end
+        if (gdx * gdx + gdz * gdz) > 1.5 or math.abs(gdy) > 0.8 then need_replan = true end
     end
     if need_replan then
         grace.nav_at = t_now
@@ -1726,11 +1893,9 @@ local function nav_query_next(goal, t_now, enemies)
             return ok and rep:call("get_Exist") == true
         end
         local ok_nav = try_surf(ns)
-        if not ok_nav and enemies then
-            for _, e in ipairs(enemies) do
-                local ens = e.go and e.go:call("getComponent(System.Type)", TYPE_NAVSURF)
-                if ens and try_surf(ens) then ok_nav = true; break end
-            end
+        if not ok_nav and enemies and enemies[1] and enemies[1].go then
+            local ens = enemies[1].go:call("getComponent(System.Type)", TYPE_NAVSURF)
+            if ens and try_surf(ens) then ok_nav = true end
         end
         if ok_nav then
             local ok_pi, pi = pcall(rep.call, rep, "get_PathInfo")
@@ -1907,11 +2072,15 @@ local function pick_goal_point(enemies, t_now)
         return grace.hold_pos, false
     end
 
-    if grace.roam_pos == nil or t_now >= grace.roam_until or (grace.pos - grace.roam_pos):length() < 0.7 then
-        grace.roam_until = t_now + 2.8 + (t_now * 1.7 % 1.8)
-        local lat = math.sin(t_now * 0.83) * 2.6
-        local lead = cfg.lead_distance + math.cos(t_now * 0.51) * 1.4
-        local cand = player.pos + f_pl * lead + r_pl * lat
+    -- Follow closely when player is moving or partner fell behind; hold a tidy standby offset when player stops
+    if player.speed > 0.45 or dist_to_pl > 3.2 then
+        grace.roam_pos = nil
+        return compute_follow_spot(), dist_to_pl > 4.2 or player.speed > 2.6
+    end
+
+    if grace.roam_pos == nil or t_now >= grace.roam_until or (grace.pos - player.pos):length() > 4.2 then
+        grace.roam_until = t_now + 3.5
+        local cand = player.pos + f_pl * math.min(cfg.lead_distance, 2.4) + r_pl * 1.25
         grace.roam_pos = clamp_walkable_from_player(cand)
     end
     return grace.roam_pos, false
@@ -1982,6 +2151,7 @@ end
 
 local function update_grace_ai(t_now)
     if grace.state ~= "ready" or grace.root == nil then return end
+    local t_start = now()
     init_motion_layers()
 
     local dt = math.max(0.001, math.min(0.1, t_now - grace.last_tick))
@@ -1999,26 +2169,32 @@ local function update_grace_ai(t_now)
         grace.moving = false
         grace.running = false
         grace.strand_reset = 3
+        grace.tick_ms = (now() - t_start) * 1000.0
         return
     elseif not grace.visible then
-        grace.pos = compute_vanguard_spot()
+        grace.pos = compute_follow_spot()
+        grace.ground_checked = false
         grace.strand_reset = 3
         set_partner_visible(true)
     end
 
-    local enemies = collect_nearby_enemies(t_now)
-    active_aggro_enemies = {}
-    for _, e in ipairs(enemies) do
-        if e.td then active_aggro_enemies[#active_aggro_enemies + 1] = e.td end
+    local enemies = collect_nearby_enemies(t_now, false)
+    if (t_now - grace.aggro_at) >= 0.25 then
+        active_aggro_enemies = {}
+        for _, e in ipairs(enemies) do
+            if e.td then active_aggro_enemies[#active_aggro_enemies + 1] = e.td end
+        end
+        refresh_enemy_aggro(t_now)
     end
-    refresh_enemy_aggro(t_now)
 
     local locked_in_action = update_grab_and_melee(enemies, t_now, dt)
     if not locked_in_action then
         local to_player = (player.pos - grace.pos):length()
         local spot, urgent_leash, move_note = pick_goal_point(enemies, t_now)
         if grace.order_move ~= 2 and to_player > cfg.teleport_dist then
-            grace.pos = compute_vanguard_spot()
+            grace.pos = compute_follow_spot()
+            grace.pos = Vector3f.new(grace.pos.x, snap_ground_near_player(grace.pos.x, grace.pos.z, player.pos.y), grace.pos.z)
+            grace.ground_checked = true
             grace.vel = Vector3f.new(0, 0, 0)
             grace.strand_reset = 3
             grace.moving = false
@@ -2026,68 +2202,85 @@ local function update_grace_ai(t_now)
             grace.nav_path = nil
         else
             local move_wp = nav_query_next(spot, t_now, enemies)
-            if move_wp == nil and grace.order_move ~= 2 and (urgent_leash or to_player > 5.0) then
-                move_wp = trail_next_point(grace.pos)
+            if move_wp == nil and grace.order_move ~= 2 and to_player > 1.6 then
+                local g_eye = Vector3f.new(grace.pos.x, grace.pos.y + 1.25, grace.pos.z)
+                local p_eye = Vector3f.new(player.pos.x, player.pos.y + 1.25, player.pos.z)
+                if urgent_leash or to_player > 4.2 or wall_ray(g_eye, p_eye) ~= nil then
+                    move_wp = trail_next_point(grace.pos)
+                end
             end
             local steer_target = move_wp or spot
             local to_spot = steer_target - grace.pos
             local horiz_dist = math.sqrt(to_spot.x * to_spot.x + to_spot.z * to_spot.z)
             local desired_vel = Vector3f.new(0, 0, 0)
+            local stop_thresh = grace.moving and 0.35 or 0.52
             local want_run = false
-            if horiz_dist > 0.45 then
-                want_run = urgent_leash or horiz_dist > 4.8 or to_player > (cfg.leash_radius * 0.85)
+            if horiz_dist > stop_thresh then
+                want_run = urgent_leash or horiz_dist > 2.4 or to_player > 3.2 or (player.speed > 2.6 and to_player > 2.0)
                 local spd = want_run and cfg.move_speed or (cfg.move_speed * 0.42)
-                local dir = steer_around_obstacles(to_spot)
+                local dir = steer_around_obstacles(to_spot, t_now)
                 desired_vel = Vector3f.new(dir.x * spd, 0, dir.z * spd)
             end
 
-            local accel = math.min(1.0, dt * 7.5)
+            local accel = math.min(1.0, dt * 8.5)
             grace.vel = Vector3f.new(
                 grace.vel.x + (desired_vel.x - grace.vel.x) * accel,
                 0,
                 grace.vel.z + (desired_vel.z - grace.vel.z) * accel)
 
             local speed_xz = math.sqrt(grace.vel.x * grace.vel.x + grace.vel.z * grace.vel.z)
-            if speed_xz > 0.25 then
+            local move_active = grace.moving and (speed_xz > 0.16) or (speed_xz > 0.34)
+            if move_active and speed_xz > 0.08 then
                 local step = speed_xz * dt
                 local vx_n, vz_n = grace.vel.x / speed_xz, grace.vel.z / speed_xz
-                local hit_w, norm_w = is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, vx_n, vz_n, step + 0.45)
+                local hit_w, norm_w = is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, vx_n, vz_n, step + 0.30)
                 if hit_w then
                     local nx_w, nz_w = norm_w and norm_w.x or 0, norm_w and norm_w.z or 0
                     local dot_n = vx_n * nx_w + vz_n * nz_w
                     local tx, tz = vx_n - dot_n * nx_w, vz_n - dot_n * nz_w
                     local tlen = math.sqrt(tx * tx + tz * tz)
-                    if tlen > 0.15 and not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, tx / tlen, tz / tlen, step + 0.45) then
+                    if tlen > 0.15 and not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, tx / tlen, tz / tlen, step + 0.30) then
                         grace.vel = Vector3f.new((tx / tlen) * speed_xz, 0, (tz / tlen) * speed_xz)
                     else
                         grace.vel = Vector3f.new(0, 0, 0)
                         step = 0
                     end
                 end
-                if step > 0.001 then
+                if step > 0.002 then
                     local np_x = grace.pos.x + grace.vel.x * dt
                     local np_z = grace.pos.z + grace.vel.z * dt
                     local target_y = snap_ground_near_player(np_x, np_z, grace.pos.y)
-                    grace.pos = Vector3f.new(np_x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 10.0), np_z)
+                    grace.ground_checked = true
+                    grace.pos = Vector3f.new(np_x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 15.0), np_z)
                     grace.moving = true
-                    grace.running = want_run or speed_xz > (cfg.move_speed * 0.65)
+                    grace.running = want_run or speed_xz > (cfg.move_speed * 0.60)
                     grace.walk_phase = grace.walk_phase + dt * (grace.running and 11.5 or 7.5)
                 else
                     grace.moving = false
                     grace.running = false
                 end
             else
-                local target_y = snap_ground_near_player(grace.pos.x, grace.pos.z, grace.pos.y)
-                grace.pos = Vector3f.new(grace.pos.x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 10.0), grace.pos.z)
+                if not grace.ground_checked or math.abs(grace.pos.y - player.pos.y) > 0.45 then
+                    local target_y = snap_ground_near_player(grace.pos.x, grace.pos.z, grace.pos.y)
+                    grace.pos = Vector3f.new(grace.pos.x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 10.0), grace.pos.z)
+                    grace.ground_checked = true
+                end
                 grace.moving = false
                 grace.running = false
             end
 
             if grace.last_check_pos == nil then grace.last_check_pos = grace.pos end
-            if grace.moving and (grace.pos - grace.last_check_pos):length() < 0.04 then
+            if horiz_dist > 0.75 and (grace.pos - grace.last_check_pos):length() < 0.06 then
                 grace.stuck_timer = grace.stuck_timer + dt
-                if grace.stuck_timer > 1.4 then
-                    grace.roam_pos = compute_vanguard_spot()
+                if grace.stuck_timer > 1.2 and grace.stuck_timer < 1.35 then
+                    grace.nav_path = nil
+                    grace.steer_vec = nil
+                    grace.roam_pos = compute_follow_spot()
+                elseif grace.stuck_timer > 2.8 and grace.order_move ~= 2 and to_player > 4.0 then
+                    grace.pos = compute_follow_spot()
+                    grace.pos = Vector3f.new(grace.pos.x, snap_ground_near_player(grace.pos.x, grace.pos.z, player.pos.y), grace.pos.z)
+                    grace.strand_reset = 3
+                    grace.nav_path = nil
                     grace.stuck_timer = 0
                 end
             else
@@ -2104,7 +2297,7 @@ local function update_grace_ai(t_now)
             if lof_blocked and lof_dodge then
                 local sd = lof_dodge - grace.pos
                 local sdl = math.sqrt(sd.x * sd.x + sd.z * sd.z)
-                if sdl > 0.1 and not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, sd.x / sdl, sd.z / sdl, 0.85) then
+                if sdl > 0.1 and not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, sd.x / sdl, sd.z / sdl, 0.75) then
                     grace.pos = Vector3f.new(
                         grace.pos.x + (sd.x / sdl) * cfg.move_speed * 0.55 * dt,
                         grace.pos.y,
@@ -2159,20 +2352,39 @@ local function update_grace_ai(t_now)
             grace.target_hp = 0
             grace.aim_pitch = 0
             grace.burst_left = 0
-            if grace.moving and (grace.vel.x * grace.vel.x + grace.vel.z * grace.vel.z) > 0.25 then
+            if grace.moving and (grace.vel.x * grace.vel.x + grace.vel.z * grace.vel.z) > 0.04 then
                 desired_yaw = math.atan(grace.vel.x, grace.vel.z)
             else
-                local lf = player.rot * Vector3f.new(0, 0, 1)
-                desired_yaw = math.atan(lf.x, lf.z)
+                local to_p = player.pos - grace.pos
+                local to_p_len = math.sqrt(to_p.x * to_p.x + to_p.z * to_p.z)
+                if to_p_len > 2.2 then
+                    desired_yaw = math.atan(to_p.x, to_p.z)
+                else
+                    local lf = player.rot * Vector3f.new(0, 0, 1)
+                    desired_yaw = math.atan(lf.x, lf.z)
+                end
             end
         end
 
-        grace.yaw = lerp_angle(grace.yaw, desired_yaw, math.min(1.0, dt * (track and 12.5 or 8.5)))
+        grace.yaw = lerp_angle(grace.yaw, desired_yaw, math.min(1.0, dt * ((track or grace.moving) and 12.5 or 7.5)))
         grace.smooth_pitch = grace.smooth_pitch + (grace.aim_pitch - grace.smooth_pitch) * math.min(1.0, dt * 9.0)
         grace.recoil = math.max(0.0, grace.recoil - dt * 6.0)
 
-        set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, pick_locomotion_motion(), 2, 10.0, grace.running and 1.05 or 1.0)
-        update_upper_layer(t_now, dt, want_aim and not urgent_leash)
+        local speed_now = math.sqrt(grace.vel.x * grace.vel.x + grace.vel.z * grace.vel.z)
+        local anim_spd = 1.0
+        if grace.moving then
+            if grace.running then
+                anim_spd = math.max(0.75, math.min(1.30, speed_now / 4.2))
+            else
+                anim_spd = math.max(0.75, math.min(1.40, speed_now / 1.65))
+            end
+        end
+        local upper_aim = want_aim and not urgent_leash
+        local mot_id = pick_locomotion_motion(upper_aim)
+        local instant_switch = (grace.moving ~= (grace.l0_key ~= string.format("%d:%d:%d", BT_HANDGUN, BANK_HG_MOVE, MOT_HG_IDLE_CAUTION)
+            and grace.l0_key ~= string.format("%d:%d:%d", BT_HANDGUN, BANK_HG_MOVE, MOT_HG_COMBAT_IDLE)))
+        set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, mot_id, 2, grace.moving and 10.0 or 14.0, anim_spd, t_now, instant_switch)
+        update_upper_layer(t_now, dt, upper_aim)
     else
         update_upper_layer(t_now, dt, false)
     end
@@ -2180,12 +2392,20 @@ local function update_grace_ai(t_now)
     local rtr = grace.root:call("get_Transform")
     rtr:call("set_Position", grace.pos)
     rtr:call("set_Rotation", quat_yaw(grace.yaw))
+    grace.tick_ms = grace.tick_ms * 0.8 + ((now() - t_start) * 1000.0) * 0.2
 end
 
 local function pose_joint_from_rest(name, delta_q)
     local j = grace.joints[name]
     local base = grace.rest_rot[name]
     if j and base then j:call("set_LocalRotation", base * delta_q) end
+end
+
+local function pose_joint_additive(name, delta_q)
+    local j = grace.joints[name]
+    if j == nil then return end
+    local cur = j:call("get_LocalRotation")
+    if cur then j:call("set_LocalRotation", cur * delta_q) end
 end
 
 local function apply_grace_pose()
@@ -2199,9 +2419,10 @@ local function apply_grace_pose()
 
     local animated = cfg.use_motion and grace.mot_ready
     if animated then
+        -- Apply pitch additively over live Motion pose instead of overwriting with static spawn rest_rot
         if grace.grab_state == "none" and grace.l1_blend > 0.25 and math.abs(grace.smooth_pitch) > 0.04 then
-            pose_joint_from_rest("Spine_1", euler_quat(-grace.smooth_pitch * 0.45, 0, 0))
-            pose_joint_from_rest("Head", euler_quat(-grace.smooth_pitch * 0.25, 0, 0))
+            pose_joint_additive("Spine_1", euler_quat(-grace.smooth_pitch * 0.42, 0, 0))
+            pose_joint_additive("Head", euler_quat(-grace.smooth_pitch * 0.25, 0, 0))
         end
         return
     end
@@ -2305,7 +2526,6 @@ end)
 
 re.on_application_entry("LateUpdateBehavior", function()
     apply_grace_pose()
-    refresh_enemy_aggro(now())
 end)
 
 local function draw_world_hp_bar(anchor_3d, ratio)
@@ -2482,8 +2702,8 @@ re.on_draw_ui(function()
         player.chapter ~= "" and player.chapter or "none",
         tostring(player.is_lmd),
         tostring(player.in_cutscene)))
-    imgui.text(string.format("State: %s (%d parts, mot=%s, nav=%s, trail=%d)",
-        grace.state, #grace.parts, tostring(grace.mot_ready), tostring(grace.nav_active), #player.trail))
+    imgui.text(string.format("State: %s (%d parts, mot=%s, nav=%s, trail=%d, %.2f ms/f)",
+        grace.state, #grace.parts, tostring(grace.mot_ready), tostring(grace.nav_active), #player.trail, grace.tick_ms))
     imgui.text(string.format("Order: %s (%s) | Target: %s | Action: %s | Grabs: %d",
         ORDER_LABELS[grace.order_move] or "Follow",
         grace.order_fire == 2 and "Hold Fire" or "Free Fire",
