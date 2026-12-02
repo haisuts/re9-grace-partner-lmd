@@ -14,12 +14,14 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 <a id="english"></a>
 ## English
 
-### Highlights (v4.1.1)
-- **3-Layer Additive Shooting & Upper-Body Aim Fix (`v4.1.1`):**
-  - Uses RE9's verified `JointMaskID = 4` upper-body aim mask + dedicated **Layer 2 `AddBlend` recoil overlay (`1100_Shoot`)** layered cleanly over `Hold_Loop (160)`, so both Grace and Leon aim two-handed cleanly and recoil naturally without broken arms or frozen wrists.
-- **Ultra-Light Performance (~0.15–0.30 ms/frame), Wall-Solid LOS & Stair Floor Snapping:**
-  - Throttled enemy/bone/barrier checks (`0.14 s` cache, top-3 threat cap), pure **Layer 1 / non-`cp_` Layer 8** wall & floor raycasting (no shooting through walls, no trigger/hitbox false positives, no falling under `45°` staircases), and zero Leon `[Missing file]` warnings (`_001.pfb`).
-  - Dynamic `compute_follow_spot()`, 5-node NavMesh LOS string-pulling, steady calm idling beside the player (zero circling or back-and-forth pacing), and **80-point player trail breadcrumbs** behind walls.
+### Highlights (v4.2.0)
+- **Full Combat Audio & Facial Animations (`v4.2.0`):**
+  - Real `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` integration on both partner and weapon prefabs (`arm0400`/`arm0007`/`arm0303`/`arm0300`): positional pistol gunshots, aim/reload clicks, melee slashes, stride-synced footsteps, and facial animations (`Emotion`, mouth tension, periodic blinking).
+- **Working Alt Costumes, Solid Body Collision & Platform/Stair Grounding (`v4.2.0`):**
+  - Loads genuine outfits directly from RE9's `MontageManager.Catalog` (`Default (000)`, `Outfit #001`–`#100` for Grace & Leon) with true materials and hair strands.
+  - Native `via.physics.CharacterController` + doorway-safe actor separation gives solid collision between player, partner, and enemies; fixed raised stage/stair floor snapping (`ref_y` anchor, `0.34 m` shin checks, edge grounding) to stop sinking, floating, sliding, and sudden micro-teleports.
+- **3-Layer Additive Shooting (`JointMaskID = 4` + `AddBlend`) & Ultra-Light Performance (~0.15–0.30 ms/frame):**
+  - Genuine RE9 two-handed aiming + `1100_Shoot` recoil overlay, pure Layer 1 / non-`cp_` Layer 8 wall LOS, 5-node NavMesh LOS string-pulling, and **80-point player trail breadcrumbs**.
 - **RE9 Engine NavMesh Pathfinding (`via.navigation.NavigationSurface`):**
   - Attaches a native `via.navigation.NavigationSurface` (`PathQueryReport` / `PathInfo`) directly to your partner to navigate cleanly around rooms, furniture, doorways, and multi-floor stairs, with enemy-surface & whisker-ray fallback.
   - Records up to **80 player breadcrumb waypoints** so your partner accurately follows your route through tight corridors and doors without getting stuck.
@@ -47,7 +49,7 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 ### Requirements & Installation
 1. Install **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) in your RE9 root directory.
-2. Download **`Grace_Partner_v4.1.1.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
+2. Download **`Grace_Partner_v4.2.0.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
 
 ---
 
@@ -56,12 +58,14 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 Автономный Lua-мод на базе **REFramework** для **Resident Evil Requiem (RE9)**, добавляющий умного **ИИ-напарника** сразу для всей **Сюжетной кампании** и режима **Leon Must Die (`OneSideL`)**: **Грейс Эшкрофт (`ch0200`)** сражается рядом с Леоном, а **Леон С. Кеннеди (`ch0100`)** прикрывает Грейс — с нативной навигацией по NavMesh RE9, прицелом по костям врага, ближним боем, уклонением с линии огня, личностями ИИ и колесом приказов.
 
-### Основные возможности (v4.1.1)
-- **Трёхслойная анимация стрельбы и исправленная маска рук (`v4.1.1`):**
-  - Используется реальная маска верха тела RE9 (`JointMaskID = 4`) и **3-й слой `AddBlend`** для отдачи выстрела (`1100_Shoot`) поверх прицельной стойки `Hold_Loop (160)` — и Грейс, и Леон целится двумя руками и стреляют с плавной отдачей без сломанных рук.
-- **Высокая производительность (~0.15–0.30 мс/кадр), честные стены, лестницы и чистое следование:**
-  - Кэшированные рейкасты строго по геометрии `Layer 1` / `Layer 8` (без стрельбы сквозь стены и без провалов под лестницы ~45°), пропуск триггеров/хитбоксов `cp_*`, отсутствие `[Missing file]` для Леона (`_001.pfb`).
-  - Сглаживание маршрута NavMesh (string-pulling до 5 узлов вперёд), спокойное ожидание рядом с игроком без беготни туда-сюда и кругов, плюс **80 точек пути за игроком**.
+### Основные возможности (v4.2.0)
+- **Полноценный звук и лицевые анимации (`v4.2.0`):**
+  - Нативные `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` на теле и оружии (`arm0400`/`arm0007`/`arm0303`/`arm0300`): позиционные выстрелы, щелчки прицела/перезарядки, удары ножом/топором, шаги в такт движению и 3-слойная мимика лица с естественным морганием.
+- **Рабочие альт-костюмы, коллизия тел и фиксация на платформах/лестницах (`v4.2.0`):**
+  - Подгрузка настоящих костюмов напрямую из `MontageManager.Catalog` (`Outfit #001`–`#100` для Грейс и Леона) со своими материалами и волосами.
+  - Нативный `via.physics.CharacterController` + безопасная раздвижка тел убирают прохождение насквозь, а переработанный `snap_ground` (без падения под приподнятые сцены и лестницы), проверка высоты голени `0.34 м` и контроль опоры убирают зависания в воздухе, скольжение и микротелепорты.
+- **Трёхслойная анимация стрельбы (`JointMaskID = 4` + `AddBlend`) и производительность (~0.15–0.30 мс/кадр):**
+  - Плавная двуручная стойка с отдачей, честные стены (`Layer 1` / `Layer 8`), сглаживание NavMesh (string-pulling) и маршрут из **80 точек** за игроком.
 - **Навигация по NavMesh движка RE9 + «хлебные крошки» за игроком:**
   - Использует нативный компонент `via.navigation.NavigationSurface` (`PathQueryReport` / `PathInfo`) для прокладки маршрутов в обход мебели, через двери и по лестницам (с фоллбэком на веерные лучи).
   - Запоминает до **80 точек пути игрока**, чтобы напарник точно повторял ваш маршрут в узких коридорах и дверных проёмах.
@@ -80,7 +84,7 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 ### Установка
 1. Установите **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) в корневую папку игры.
-2. Скачайте **`Grace_Partner_v4.1.1.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
+2. Скачайте **`Grace_Partner_v4.2.0.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
 
 ## Contributors & Credits / Авторы и благодарности
 - **Author / Автор:** **[haisuts](https://github.com/haisuts)** — project owner & contributor ([Contributors · haisuts/re9-coop-online](https://github.com/haisuts/re9-coop-online/graphs/contributors))

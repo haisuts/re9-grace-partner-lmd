@@ -1,5 +1,32 @@
 # Changelog / История изменений
 
+## [4.2.0] - 2026-12-02
+### English
+- **Audio Engine Overhaul (Gunfire, Weapon Foley, Reloads, Melee, Footsteps & Voice):**
+  - Attached real `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` components to both weapon instances (`arm0400`/`arm0007`/`arm0303`/`arm0300`) and the partner root, cloning loaded `SoundContainableUserData` cleanly without missing-file warnings.
+  - Gunshots now play positional Wwise pistol audio (`502346124` / `2306885167`) directly through the weapon's own `SoundContainer`, plus aim raise/lower clicks, tactical reload clicks, knife/hatchet swing SFX, stride-synced footsteps (`walk_phase`), and character-matched pain/effort vocal cues.
+- **Full Facial Animations (`ch0200_10` & `ch0100_10`):**
+  - Bound the live face sub-mesh `via.motion.Motion` (`Layer 0` emotion, `Layer 1` mouth tension/lipsync, `Layer 2` eyes) with calm idle, alert combat focus, fatigue/low-HP breathing, melee attack grit, grapple struggle, damage grimaces, and natural periodic eye blinking.
+- **Real Alt Costumes via RE9 `MontageManager.Catalog`:**
+  - Replaced legacy `.mesh`/`_00.mdf2` overrides with native `MontageManager.Catalog` preset instantiation (`Outfit #001`, `#004`, `#006`, `#007`, `#012`, `#013`, `#100` for Grace; distinct Leon presets too), loading each outfit's genuine prefabs, materials, coats, and hair strands natively.
+- **Solid Character Collision (`CharacterController` + Actor Separation):**
+  - Attached `via.physics.CharacterController` (`Radius = 0.36`, `Height = 1.75`, player `FilterInfo`/`FilterResource`) plus wall-safe capsule separation (`0.74 m` from player, `0.62 m` from enemies) so partners and players feel solid body collision without trapping in doorways.
+- **Raised Platform, Staircase & Air-Floating Fix:**
+  - Fixed `snap_ground` anchoring to partner `ref_y` (never pulling partners down toward `player.pos.y` underneath raised stages or stairs!), capped vertical step-up at `+0.52 m`, added `0.34 m` shin + lateral `+/- 0.22 m` feelers to `is_step_blocked`, grounded edge checks to block stepping into empty voids, synced `Layer 0` walk/run transitions immediately, and relaxed stuck recovery so partners navigate cleanly instead of micro-teleporting.
+
+### Русский
+- **Переработка звука (выстрелы, перезарядка, ближний бой, шаги, голос):**
+  - Оружие (`arm0400`/`arm0007`/`arm0303`/`arm0300`) и тело напарника теперь используют нативные `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` с клонированием `SoundContainableUserData` без `[Missing file]`.
+  - Работают выстрелы из пистолета, щелчки прицела/перезарядки, взмахи ножа/топора, шаги в такт циклу ходьбы (`walk_phase`) и реплики боли/усилия при совпадении голосовой базы персонажа.
+- **Живая лицевая анимация (`ch0200_10` и `ch0100_10`):**
+  - Подключён 3-слойный лицевой контроллер (`Layer 0` эмоции, `Layer 1` мимика рта, `Layer 2` моргание раз в ~3–4.6 с) с реакциями на бой, прицеливание, низкое HP, удары, захваты и урон.
+- **Рабочие альтернативные костюмы из `MontageManager.Catalog`:**
+  - Вместо сломанной подмены `.mesh` / `_00.mdf2` напарник теперь спавнит оригинальные пресеты костюмов движка RE9 (`Outfit #001`, `#004`, `#006`, `#007`, `#012`, `#013`, `#100` для Грейс и костюмы Леона) со своими материалами, одеждой и волосами.
+- **Коллизия тел (`CharacterController` + раздвижка капсул):**
+  - Добавлен `via.physics.CharacterController` (слой игрока, `Radius = 0.36`, `Height = 1.75`) и мягкое выталкивание тел напарника, игрока и зомби друг из друга со скольжением в узких проходах.
+- **Исправление провалов на платформах/лестницах, скольжения и телепортов:**
+  - `snap_ground` теперь держится за высоту самого напарника (`ref_y`), а не падает вниз к `player.pos.y` под деревянные сцены и лестницы; добавлен луч на уровне голени (`0.34 м`) и боковые усы, проверка опоры под ногами (чтобы не зависать в воздухе), мгновенные переходы `Idle ↔ Walk ↔ Run` и мягкий обход препятствий вместо частых телепортов.
+
 ## [4.1.1] - 2026-12-01
 ### English
 - **Fixed Broken Aiming & Shooting Animations (Grace & Leon):**

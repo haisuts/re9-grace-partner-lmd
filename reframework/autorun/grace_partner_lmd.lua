@@ -71,11 +71,16 @@ local T_SND = sdk.find_type_definition("soundlib.SoundContainer")
 local M_SND_AT = T_SND and T_SND:get_method(
     "trigger(System.UInt32, via.vec3, via.GameObject, System.UInt32, via.simplewwise.CallbackType, "
     .. ACT_SND .. ", " .. ACT_SND .. ", " .. ACT_SND .. ", " .. ACT_SND .. ")")
+local M_SND_FULL = T_SND and T_SND:get_method(
+    "trigger(System.UInt32, via.GameObject, via.GameObject, System.UInt32, System.Boolean, System.UInt32, via.simplewwise.CallbackType, "
+    .. ACT_SND .. ", " .. ACT_SND .. ", " .. ACT_SND .. ", " .. ACT_SND .. ")")
 
 local TYPE_MESH = sdk.typeof("via.render.Mesh")
 local TYPE_DUMMYSKEL = sdk.typeof("via.motion.DummySkeleton")
 local TYPE_MOTION = sdk.typeof("via.motion.Motion")
 local TYPE_SOUND = sdk.typeof("soundlib.SoundContainer")
+local TYPE_SMS = sdk.typeof("soundlib.SoundMotionSequence")
+local TYPE_CC = sdk.typeof("via.physics.CharacterController")
 local TYPE_POINTLIGHT = sdk.typeof("via.render.PointLight")
 local TYPE_SPOTLIGHT = sdk.typeof("via.render.SpotLight")
 local TYPE_LIGHTSHAFT = sdk.typeof("via.render.LightShaft")
@@ -161,9 +166,19 @@ local MOT_DMG_BLOW_START = 270
 local MOT_DMG_BLOW_LOOP = 271
 local MOT_DMG_GRAPPLE_CANCEL = 325
 
-local SND_PISTOL_SHOT = 2306885167
+local SND_PISTOL_SHOT = 502346124
+local SND_PISTOL_SHOT_GRACE = 2306885167
+local SND_AIM_START = 1618725184
+local SND_AIM_END = 1659952173
+local SND_RELOAD_CLICK = 1829826749
+local SND_KNIFE_SLASH = 1978460441
+local SND_AXE_SLASH = 1875995193
+local SND_FOOTSTEPS = { 1902234208, 2201739742 }
+local SND_PAIN_IDS = { 2914724134, 2267615271, 2943192466 }
+local SND_EFFORT_IDS = { 96467121, 1675471854, 1911090283 }
 
-local COSTUME_LABELS = { "Default (00)", "Alt (01)", "Alt (02)" }
+local COSTUME_LABELS = { "Default (000)" }
+local costume_catalog_cache = {} -- [profile_key] = { labels = {...}, presets = { { id=..., label=..., paths=... }, ... } }
 local MODE_SCOPE_LABELS = { "Campaign + Leon Must Die (All Modes)", "Only Leon Must Die", "Only Main Campaign" }
 local PARTNER_MODE_LABELS = { "Auto (Grace w/ Leon | Leon w/ Grace)", "Always Grace", "Always Leon" }
 local PERSONALITY_LABELS = { "Bodyguard (Aggressive Cover)", "Survivor (Tactical / Cautious)" }
@@ -536,6 +551,21 @@ local grace = {
     rest_rot = {},
     weapon = nil,          -- handgun GO on R_Wep
     melee_weapon = nil,    -- knife / hatchet GO on R_Wep
+    weapon_sc = nil,       -- weapon SoundContainer for gunfire/aim/reload audio
+    melee_sc = nil,        -- melee SoundContainer for knife/hatchet swing audio
+    sc = nil,              -- partner body SoundContainer
+    sms = nil,             -- partner SoundMotionSequence
+    cc = nil,              -- native CharacterController capsule
+    face_mot = nil,        -- sub-mesh facial Motion component (ch*_10_*)
+    face_l0_key = "",
+    face_l1_key = "",
+    face_l2_key = "",
+    face_hurt_until = 0,
+    face_atk_until = 0,
+    face_mouth_until = 0,
+    face_blink_at = 0,
+    face_blink_end = 0,
+    last_step_idx = -1,
     showing_melee = false,
     visible = true,
     muzzle = nil,
@@ -624,6 +654,9 @@ local function reset_anim_tracking()
     grace.l1_timer = 0
     grace.l2_blend = 0.0
     grace.l2_timer = 0
+    grace.face_l0_key = ""
+    grace.face_l1_key = ""
+    grace.face_l2_key = ""
 end
 
 local function set_partner_visible(vis)
@@ -649,7 +682,7 @@ end
 local function destroy_grace()
     if grace.muzzle and grace.muzzle.go then destroy_go(grace.muzzle.go) end
     if grace.melee_weapon then destroy_go(grace.melee_weapon) end
-    if grace.weapon then destroy_go(grace.weapon) end
+    if grace.weapon and grace.weapon ~= grace.root then destroy_go(grace.weapon) end
     for _, p in ipairs(grace.parts) do destroy_go(p) end
     if grace.root then destroy_go(grace.root) end
     grace.state = "idle"
@@ -659,6 +692,13 @@ local function destroy_grace()
     grace.layer0 = nil
     grace.layer1 = nil
     grace.layer2 = nil
+    grace.sc = nil
+    grace.sms = nil
+    grace.cc = nil
+    grace.face_mot = nil
+    grace.weapon_sc = nil
+    grace.melee_sc = nil
+    grace.last_step_idx = -1
     grace.mot_ready = false
     grace.mot_wait = 0
     reset_anim_tracking()
@@ -712,25 +752,93 @@ local function destroy_grace()
     grace.target_hp = 0
 end
 
-local function part_paths_for_costume(prof, slot, costume_idx)
-    local var = ({ "00", "01", "02" })[costume_idx] or "00"
-    local suf = prof.pfb_suffix and prof.pfb_suffix[slot]
-    local pfb
-    if suf then
-        pfb = string.format("Character/ch/%s/%s/%s/ch%s_%s_%s.pfb", prof.ch_dir, prof.model_id, slot, prof.model_id, slot, suf)
-    else
-        local pfb0 = string.format("Character/ch/%s/%s/%s/ch%s_%s_000.pfb", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
-        local pfb1 = string.format("Character/ch/%s/%s/%s/ch%s_%s_001.pfb", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
-        pfb = prefab_exists(pfb0) and pfb0 or (prefab_exists(pfb1) and pfb1 or pfb0)
+local function get_costume_catalog(prof)
+    local cached = costume_catalog_cache[prof.key]
+    if cached then return cached end
+
+    local list = {}
+    local labels = {}
+    local seen_pid = {}
+
+    -- Entry 1: Profile baseline default (_000, or verified _001 for Leon slots 41/44)
+    local def_paths = {}
+    for _, slot in ipairs(prof.slots) do
+        local suf = prof.pfb_suffix and prof.pfb_suffix[slot] or "000"
+        def_paths[#def_paths + 1] = {
+            slot = slot,
+            pfb = string.format("Character/ch/%s/%s/%s/ch%s_%s_%s.pfb", prof.ch_dir, prof.model_id, slot, prof.model_id, slot, suf),
+        }
     end
-    local mesh = string.format("Character/ch/%s/%s/%s/%s/ch%s_%s_%s.mesh", prof.ch_dir, prof.model_id, slot, var, prof.model_id, slot, var)
-    local mat = string.format("Character/ch/%s/%s/%s/%s/ch%s_%s_%s_00.mdf2", prof.ch_dir, prof.model_id, slot, var, prof.model_id, slot, var)
-    if var ~= "00" and not prefab_exists(pfb) then
-        var = "00"
-        mesh = string.format("Character/ch/%s/%s/%s/00/ch%s_%s_00.mesh", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
-        mat = string.format("Character/ch/%s/%s/%s/00/ch%s_%s_00_00.mdf2", prof.ch_dir, prof.model_id, slot, prof.model_id, slot)
+    list[1] = { pid = 0, label = "Default (000)", paths = def_paths }
+    labels[1] = "Default (000)"
+    seen_pid[0] = true
+
+    -- Read real installed presets from RE9's in-memory MontageManager Catalog (zero disk probe warnings!)
+    pcall(function()
+        local cm = player.cm or sdk.get_managed_singleton("app.CharacterManager")
+        local mm = cm and cm:call("get_MontageManager")
+        local cat = mm and mm:get_field("Catalog")
+        local pd = cat and cat:get_field("<PresetDict>k__BackingField")
+        local ents = pd and pd:get_field("_entries")
+        local cnt = pd and pd:get_field("_count") or 0
+        local want_kind = (prof.key == "grace") and "cp_A100" or "cp_A000"
+        local want_mid = tonumber(prof.model_id) or ((prof.key == "grace") and 200 or 100)
+
+        local presets = {}
+        for i = 0, cnt - 1 do
+            local e = ents:get_element(i)
+            local k = e:get_field("key")
+            local kn = k and pcall(k.call, k, "ToString") and k:call("ToString") or ""
+            if kn == want_kind then
+                local sub = e:get_field("value")
+                local se = sub and sub:get_field("_entries")
+                local sc = sub and sub:get_field("_count") or 0
+                for j = 0, sc - 1 do
+                    local sv = se:get_element(j):get_field("value")
+                    local pdat = sv and sv:get_field("<PresetData>k__BackingField")
+                    local mid = pdat and pdat:get_field("_ModelID")
+                    local pid = pdat and pdat:get_field("_ID")
+                    local plist = pdat and pdat:get_field("_PartsList")
+                    -- Keep distinct base/bonus outfits (pid <= 200); skip 400+/600+/800+ blood/wet variant states
+                    if mid == want_mid and pid and pid > 0 and pid <= 200 and not seen_pid[pid] and plist then
+                        local ppaths = {}
+                        local has_ext = false
+                        local pn = plist:call("get_Count") or 0
+                        for pi = 0, pn - 1 do
+                            local it = plist:call("get_Item", pi)
+                            local pnm = it and tostring(it:get_field("_PartsName") or "")
+                            local pf = it and it:get_field("_PrefabResource")
+                            local pfp = pf and pcall(pf.call, pf, "get_ResourcePath") and pf:call("get_ResourcePath") or ""
+                            if pfp ~= "" then
+                                if pfp:sub(1, 1) == "@" then
+                                    has_ext = true
+                                    break
+                                end
+                                ppaths[#ppaths + 1] = { slot = pnm, pfb = pfp }
+                            end
+                        end
+                        if not has_ext and #ppaths >= 4 then
+                            seen_pid[pid] = true
+                            presets[#presets + 1] = { pid = pid, paths = ppaths }
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(presets, function(a, b) return a.pid < b.pid end)
+        for _, pr in ipairs(presets) do
+            local lbl = string.format("Outfit #%03d", pr.pid)
+            list[#list + 1] = { pid = pr.pid, label = lbl, paths = pr.paths }
+            labels[#labels + 1] = lbl
+        end
+    end)
+
+    local entry = { presets = list, labels = labels }
+    if #list > 1 then
+        costume_catalog_cache[prof.key] = entry
     end
-    return pfb, mesh, mat
+    COSTUME_LABELS = labels
+    return entry
 end
 
 local function queue_weapon_prefab(pfb_path)
@@ -749,12 +857,16 @@ local function begin_spawn_grace()
     grace.state = "loading"
     grace.costume = cfg.costume
     grace.t0 = now()
-    for _, slot in ipairs(prof.slots) do
-        local pfb, mesh, mat = part_paths_for_costume(prof, slot, cfg.costume)
+    local cat = get_costume_catalog(prof)
+    local preset = cat.presets[cfg.costume] or cat.presets[1]
+    if cfg.costume > #cat.presets then cfg.costume = 1 end
+    grace.costume = cfg.costume
+    for _, item in ipairs(preset.paths) do
+        local pfb = item.pfb
         if prefab_exists(pfb) then
             local pf = load_prefab(pfb)
             if pf then
-                grace.loads[#grace.loads + 1] = { slot = slot, pf = pf, mesh = mesh, mat = mat, path = pfb }
+                grace.loads[#grace.loads + 1] = { slot = item.slot, pf = pf, path = pfb }
             end
         end
     end
@@ -795,13 +907,22 @@ local function bind_strands()
     end
 end
 
-local function apply_part_mesh(go, mesh_path, mat_path)
-    local mc = go:call("getComponent(System.Type)", TYPE_MESH)
-    if mc == nil then return end
-    local mh = resource_holder("via.render.MeshResource", "via.render.MeshResourceHolder", mesh_path)
-    if mh then mc:call("setMesh", mh) end
-    local mm = mat_path ~= "" and resource_holder("via.render.MeshMaterialResource", "via.render.MeshMaterialResourceHolder", mat_path)
-    if mm then mc:call("set_Material", mm) end
+local function clone_sound_userdata_to_sc(target_sc, source_sc)
+    if target_sc == nil or source_sc == nil then return false end
+    local ok_any = false
+    pcall(function()
+        local udl = source_sc:get_field("_UserDataList")
+        local n = udl and udl:call("get_Count") or 0
+        for i = 0, n - 1 do
+            local u = udl:call("get_Item", i)
+            if u then
+                pcall(target_sc.call, target_sc, "dynamicLoadImmediate(soundlib.SoundContainableUserData)", u)
+                ok_any = true
+            end
+        end
+        pcall(target_sc.call, target_sc, "reconstructTriggerInfoList")
+    end)
+    return ok_any
 end
 
 local function extract_weapon_resources(pfb_path)
@@ -822,47 +943,71 @@ local function extract_weapon_resources(pfb_path)
         entry.mesh = mh and mh:call("get_ResourcePath") or ""
         entry.mat = mt and mt:call("get_ResourcePath") or ""
     end
+    local wsc = tmp:call("getComponent(System.Type)", TYPE_SOUND)
+    if wsc then
+        local udl = wsc:get_field("_UserDataList")
+        local n = udl and udl:call("get_Count") or 0
+        entry.snd_uds = {}
+        for i = 0, n - 1 do
+            local u = udl:call("get_Item", i)
+            if u then entry.snd_uds[#entry.snd_uds + 1] = u:add_ref_permanent() end
+        end
+    end
     destroy_go(tmp)
     return entry
 end
 
 local function create_weapon_go(go_name, pfb_path, draw_initially)
-    if grace.root == nil then return nil end
+    if grace.root == nil then return nil, nil end
     local info = extract_weapon_resources(pfb_path)
-    if info == nil or info.mesh == "" then return nil end
+    if info == nil or info.mesh == "" then return nil, nil end
     local go = M_GO_CREATE:call(nil, go_name)
-    if go == nil then return nil end
+    if go == nil then return nil, nil end
     local ref = go:add_ref()
     local mc = ref:call("createComponent(System.Type)", TYPE_MESH)
     local mh = resource_holder("via.render.MeshResource", "via.render.MeshResourceHolder", info.mesh)
     local mm = info.mat ~= "" and resource_holder("via.render.MeshMaterialResource", "via.render.MeshMaterialResourceHolder", info.mat)
     if mh then mc:call("setMesh", mh) end
     if mm then mc:call("set_Material", mm) end
+    local sc = nil
+    if info.snd_uds and #info.snd_uds > 0 then
+        local ok_sc, csc = pcall(ref.call, ref, "createComponent(System.Type)", TYPE_SOUND)
+        if ok_sc and csc then
+            for _, u in ipairs(info.snd_uds) do
+                pcall(csc.call, csc, "dynamicLoadImmediate(soundlib.SoundContainableUserData)", u)
+            end
+            pcall(csc.call, csc, "reconstructTriggerInfoList")
+            sc = csc:add_ref()
+        end
+    end
     local t = ref:call("get_Transform")
     t:call("setParent(via.Transform, System.Boolean)", grace.root:call("get_Transform"), false)
     t:call("set_ParentJoint", "R_Wep")
     t:call("set_LocalPosition", Vector3f.new(0, 0, 0))
     t:call("set_LocalRotation", Quaternion.new(1, 0, 0, 0))
     ref:call("set_DrawSelf", draw_initially == true)
-    return ref
+    return ref, sc
 end
 
 local function attach_weapons()
     if grace.root == nil then return end
     if grace.weapon == nil then
-        grace.weapon = create_weapon_go("partner_lmd_handgun", grace.profile.handgun_pfb, grace.visible and not grace.showing_melee)
+        grace.weapon, grace.weapon_sc = create_weapon_go("partner_lmd_handgun", grace.profile.handgun_pfb, grace.visible and not grace.showing_melee)
+        if grace.sms and grace.weapon_sc then
+            pcall(grace.sms.call, grace.sms, "addWeaponContainer", grace.weapon_sc, 1138773017)
+        end
     end
     if grace.melee_weapon == nil then
-        grace.melee_weapon = create_weapon_go("partner_lmd_melee", grace.profile.melee_pfb, grace.visible and grace.showing_melee)
+        grace.melee_weapon, grace.melee_sc = create_weapon_go("partner_lmd_melee", grace.profile.melee_pfb, grace.visible and grace.showing_melee)
     end
 end
 
 local function snap_ground(x, z, ref_y)
-    if M_CAST_RAY == nil then return ref_y end
+    if M_CAST_RAY == nil then return ref_y, false end
     if ray_query == nil then cast_ray(Vector3f.new(x, ref_y + 1, z), Vector3f.new(x, ref_y - 1, z), true) end
-    local anchor_y = (player.pos and math.abs(player.pos.y - ref_y) < 1.8) and player.pos.y or ref_y
-    local p_from = Vector3f.new(x, math.max(ref_y, anchor_y) + 1.35, z)
-    local p_to = Vector3f.new(x, math.min(ref_y, anchor_y) - 2.6, z)
+    -- Always anchor to partner's own ref_y so raised platforms and staircases never snap down to a sub-floor near player.pos.y
+    local p_from = Vector3f.new(x, ref_y + 0.85, z)
+    local p_to = Vector3f.new(x, ref_y - 3.5, z)
 
     local best_y, best_d = nil, 1e9
     local ok = pcall(function()
@@ -889,9 +1034,9 @@ local function snap_ground(x, z, ref_y)
                     if ok_hit then
                         local pos = cp:get_field("Position")
                         local nrm = cp:get_field("Normal")
-                        -- Accept >= 0.45 slope normal so staircases (~0.70) & ramps always anchor cleanly
-                        if (nrm == nil or nrm.y >= 0.45) and pos.y <= math.max(ref_y, anchor_y) + 0.95 then
-                            local d = math.abs(pos.y - anchor_y)
+                        -- Accept >= 0.45 slope normal (stairs/ramps) and cap climb at +0.52m so walls/stages cannot be stepped through
+                        if (nrm == nil or nrm.y >= 0.45) and pos.y <= ref_y + 0.52 then
+                            local d = math.abs(pos.y - ref_y)
                             if d < best_d then
                                 best_d = d
                                 best_y = pos.y
@@ -903,20 +1048,21 @@ local function snap_ground(x, z, ref_y)
         end
     end)
     if ok and best_y ~= nil then
-        return best_y
+        return best_y, true
     end
-    return ref_y
+    return ref_y, false
 end
 
 local function snap_ground_near_player(x, z, cur_y)
-    local y = snap_ground(x, z, cur_y)
-    if player.pos and math.abs(y - player.pos.y) > 0.75 then
-        local py = snap_ground(x, z, player.pos.y)
-        if math.abs(py - player.pos.y) < 0.70 then
-            return py
+    local y, found = snap_ground(x, z, cur_y)
+    if found then return y, true end
+    if player.pos then
+        local py, pfound = snap_ground(x, z, player.pos.y)
+        if pfound and math.abs(py - cur_y) < 1.35 then
+            return py, true
         end
     end
-    return y
+    return y, false
 end
 
 local function clamp_walkable_from_player(cand)
@@ -1157,6 +1303,10 @@ local function update_upper_layer(t_now, dt, want_aim)
             if grace.shots_in_clip >= cfg.clip_size then
                 grace.l1_mode = "reload"
                 grace.reload_until = t_now + 2.35
+                if cfg.sound_fx and M_SND_AT and grace.weapon_sc and grace.pos then
+                    pcall(M_SND_AT.call, M_SND_AT, grace.weapon_sc, SND_RELOAD_CLICK,
+                        grace.pos + Vector3f.new(0, 1.35, 0), nil, 0xFFFFFFFF, 1, nil, nil, nil, nil)
+                end
             else
                 grace.l1_mode = want_aim and "hold" or "off"
             end
@@ -1168,6 +1318,10 @@ local function update_upper_layer(t_now, dt, want_aim)
             grace.l1_mode = "hold_start"
             grace.l1_timer = t_now + 0.35
             set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_HOLD_START, 0, 6.0, 1.25, true)
+            if cfg.sound_fx and M_SND_AT and grace.weapon_sc and grace.pos then
+                pcall(M_SND_AT.call, M_SND_AT, grace.weapon_sc, SND_AIM_START,
+                    grace.pos + Vector3f.new(0, 1.35, 0), nil, 0xFFFFFFFF, 1, nil, nil, nil, nil)
+            end
         elseif grace.l1_mode == "hold_start" then
             if t_now >= grace.l1_timer then
                 grace.l1_mode = "hold"
@@ -1181,6 +1335,10 @@ local function update_upper_layer(t_now, dt, want_aim)
         if grace.l1_mode ~= "off" then
             grace.l1_mode = "off"
             set_layer1_motion(BT_HANDGUN, BANK_HG_UPPER, MOT_HGU_HOLD_END, 0, 10.0, 1.4, false)
+            if cfg.sound_fx and M_SND_AT and grace.weapon_sc and grace.pos then
+                pcall(M_SND_AT.call, M_SND_AT, grace.weapon_sc, SND_AIM_END,
+                    grace.pos + Vector3f.new(0, 1.35, 0), nil, 0xFFFFFFFF, 1, nil, nil, nil, nil)
+            end
         end
         grace.l1_blend = math.max(0.0, grace.l1_blend - dt * 5.0)
         grace.l2_blend = math.max(0.0, grace.l2_blend - dt * 10.0)
@@ -1230,8 +1388,13 @@ local function spawn_step()
                 t:call("setParent(via.Transform, System.Boolean)", rtr, false)
                 t:call("set_LocalPosition", Vector3f.new(0, 0, 0))
                 t:call("set_LocalRotation", Quaternion.new(1, 0, 0, 0))
-                if cfg.costume ~= 1 then
-                    pcall(apply_part_mesh, go, l.mesh, l.mat)
+                local gn = go:call("get_Name") or ""
+                if (l.slot == "10" or gn:find("_10_")) and grace.face_mot == nil then
+                    local fmot = go:call("getComponent(System.Type)", TYPE_MOTION)
+                    if fmot then
+                        pcall(fmot.call, fmot, "setLayerCount", 3)
+                        grace.face_mot = fmot:add_ref()
+                    end
                 end
                 grace.parts[#grace.parts + 1] = go
             end
@@ -1244,6 +1407,37 @@ local function spawn_step()
         local jn = j:call("get_Name")
         grace.joints[jn] = j
         grace.rest_rot[jn] = j:call("get_LocalRotation")
+    end
+    if TYPE_SOUND and player.sc then
+        local ok_sc, gsc = pcall(root.call, root, "createComponent(System.Type)", TYPE_SOUND)
+        if ok_sc and gsc then
+            if clone_sound_userdata_to_sc(gsc, player.sc) then
+                grace.sc = gsc:add_ref()
+            end
+        end
+    end
+    if TYPE_SMS and grace.sc and grace.mot then
+        local ok_sms, gsms = pcall(root.call, root, "createComponent(System.Type)", TYPE_SMS)
+        if ok_sms and gsms then
+            pcall(gsms.call, gsms, "awake")
+            pcall(gsms.call, gsms, "start")
+            grace.sms = gsms:add_ref()
+        end
+    end
+    if TYPE_CC then
+        local ok_cc, gcc = pcall(root.call, root, "createComponent(System.Type)", TYPE_CC)
+        if ok_cc and gcc then
+            local pcc = player.go and player.go:call("getComponent(System.Type)", TYPE_CC)
+            if pcc then
+                pcall(gcc.call, gcc, "set_FilterResource", pcc:call("get_FilterResource"))
+                pcall(gcc.call, gcc, "set_FilterInfo", pcc:call("get_FilterInfo"))
+            end
+            pcall(gcc.call, gcc, "set_Radius", 0.36)
+            pcall(gcc.call, gcc, "set_Height", 1.75)
+            pcall(gcc.call, gcc, "set_Enabled", true)
+            pcall(gcc.call, gcc, "warp")
+            grace.cc = gcc:add_ref()
+        end
     end
     attach_weapons()
     if cfg.use_navmesh and TYPE_NAVSURF then
@@ -1309,10 +1503,92 @@ local function trigger_muzzle_flash(t_now)
     end
 end
 
+local function trigger_weapon_sound(id, use_melee)
+    if not cfg.sound_fx or M_SND_AT == nil or grace.pos == nil then return end
+    local sc = use_melee and grace.melee_sc or grace.weapon_sc
+    if sc == nil then return end
+    local at = grace.joints["R_Wep"] and grace.joints["R_Wep"]:call("get_Position")
+        or (grace.pos + Vector3f.new(0, 1.35, 0))
+    pcall(M_SND_AT.call, M_SND_AT, sc, id, at, nil, 0xFFFFFFFF, 1, nil, nil, nil, nil)
+end
+
 local function trigger_shot_sound()
-    if not cfg.sound_fx or M_SND_AT == nil or player.sc == nil or grace.pos == nil then return end
-    local at = grace.pos + Vector3f.new(0, 1.35, 0)
-    pcall(M_SND_AT.call, M_SND_AT, player.sc, SND_PISTOL_SHOT, at, grace.root, 0, 0, nil, nil, nil, nil)
+    trigger_weapon_sound(SND_PISTOL_SHOT, false)
+    if grace.profile_key == "grace" then
+        trigger_weapon_sound(SND_PISTOL_SHOT_GRACE, false)
+    end
+end
+
+local function trigger_body_sound(id, allow_voice)
+    if not cfg.sound_fx or grace.root == nil then return end
+    -- Play gender-matched voice lines only when player's loaded bank matches partner character; footsteps/foley always play
+    if allow_voice then
+        local player_is_leon = (player.kind == "cp_A000")
+        local same_char = (player_is_leon and grace.profile_key == "leon") or (not player_is_leon and grace.profile_key == "grace")
+        if not same_char then return end
+    end
+    local sc = grace.sc or player.sc
+    if sc == nil then return end
+    if M_SND_FULL then
+        pcall(M_SND_FULL.call, M_SND_FULL, sc, id, grace.root, nil, 0xFFFFFFFF, false, 0, 1, nil, nil, nil, nil)
+    elseif M_SND_AT and grace.pos then
+        pcall(M_SND_AT.call, M_SND_AT, sc, id, grace.pos, nil, 0xFFFFFFFF, 1, nil, nil, nil, nil)
+    end
+end
+
+local function set_face_layer(lyr_idx, bank, mot, wrap_mode, blend_frames, blend_rate, cache_field)
+    if grace.face_mot == nil then return end
+    local key = string.format("%d:%d", bank, mot)
+    local lyr = grace.face_mot:call("getLayer", lyr_idx)
+    if lyr == nil then return end
+    if grace[cache_field] ~= key then
+        grace[cache_field] = key
+        pcall(function()
+            lyr:call("set_WrapMode", wrap_mode)
+            lyr:call("set_BlendMode", 0)
+            lyr:call(
+                "changeMotion(System.UInt32, System.UInt32, System.Single, System.Single, via.motion.InterpolationMode, via.motion.InterpolationCurve)",
+                bank, mot, 0.0, blend_frames, 1, 0)
+        end)
+    end
+    pcall(lyr.call, lyr, "set_BlendRate", blend_rate)
+end
+
+local function update_facial_animation(t_now, want_aim, enemies)
+    if not cfg.use_motion or grace.face_mot == nil then return end
+    local bank, mot, wm = 0, 0, 2
+    if grace.dead then
+        bank, mot, wm = 4, 0, 0
+    elseif grace.grab_state == "struggle" or grace.grab_state == "cancel" then
+        bank, mot, wm = 3, 0, 2
+    elseif grace.grab_state == "flinch" or t_now < grace.face_hurt_until then
+        bank, mot, wm = 2, 20, 0
+    elseif grace.grab_state == "melee" or grace.grab_state == "melee_upper" or t_now < grace.face_atk_until then
+        bank, mot, wm = 5, 0, 0
+    elseif not cfg.invincible and grace.hp < cfg.max_hp * 0.40 then
+        bank, mot, wm = 0, 120, 2
+    elseif want_aim or (enemies and enemies[1] and enemies[1].alerted) then
+        bank, mot, wm = 0, (grace.running and 110 or 100), 2
+    elseif grace.running then
+        bank, mot, wm = 0, 10, 2
+    end
+    set_face_layer(0, bank, mot, wm, 8.0, 1.0, "face_l0_key")
+
+    -- Layer 1: mouth tension / vocal exertion during damage, melee, or burst fire
+    local mouth_open = (t_now < grace.face_mouth_until) or grace.grab_state == "struggle" or (t_now < grace.face_hurt_until)
+    set_face_layer(1, 1, mouth_open and 21 or 10, 2, 4.0, mouth_open and 0.65 or 0.0, "face_l1_key")
+
+    -- Layer 2: natural eye blinking every 3.2 - 4.6 s (squeeze shut during damage/grab)
+    if grace.dead or t_now < grace.face_hurt_until then
+        set_face_layer(2, 6, 20, 2, 4.0, 1.0, "face_l2_key")
+    else
+        if t_now >= grace.face_blink_at then
+            grace.face_blink_end = t_now + 0.14
+            grace.face_blink_at = t_now + 3.0 + ((math.floor(t_now * 17) % 16) * 0.1)
+        end
+        local blink = (t_now < grace.face_blink_end)
+        set_face_layer(2, 6, blink and 10 or 0, 2, 2.0, blink and 1.0 or 0.0, "face_l2_key")
+    end
 end
 
 -------------------------------------------------------------------------------------------------
@@ -1626,6 +1902,9 @@ local function execute_melee_attack(target, use_finisher, t_now)
     end
 
     -- Alternate cleanly between Knife/Hatchet attack (Layer 1 upper), spin finisher (Leon), and Push (Layer 0)
+    grace.face_atk_until = t_now + 0.75
+    grace.face_mouth_until = t_now + 0.45
+    trigger_body_sound(SND_EFFORT_IDS[1 + (grace.melee_hits % #SND_EFFORT_IDS)], true)
     if (grace.melee_hits % 3 == 0) and not use_finisher then
         set_active_weapon_visual(false)
         grace.grab_state = "melee"
@@ -1633,6 +1912,7 @@ local function execute_melee_attack(target, use_finisher, t_now)
         set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45)
     else
         set_active_weapon_visual(true)
+        trigger_weapon_sound(prof.key == "grace" and SND_KNIFE_SLASH or SND_AXE_SLASH, true)
         local mot_id = use_finisher and prof.melee_finish or prof.melee_slash
         if use_finisher and prof.key == "leon" and (grace.melee_hits % 2 == 0) then
             mot_id = prof.melee_push
@@ -1693,6 +1973,9 @@ end
 local function apply_grace_damage(amount, t_now)
     if cfg.invincible or grace.dead or amount <= 0 then return false end
     grace.hp = math.max(0, grace.hp - amount)
+    grace.face_hurt_until = t_now + 0.85
+    grace.face_mouth_until = t_now + 0.60
+    trigger_body_sound(SND_PAIN_IDS[1 + (math.floor(t_now * 10) % #SND_PAIN_IDS)], true)
     if grace.hp <= 0 then
         grace.hp = 0
         grace.dead = true
@@ -1862,13 +2145,71 @@ end
 -- Navigation Mesh (via.navigation.NavigationSurface), Trail Breadcrumbs, Line-of-Fire & Tactical AI
 -------------------------------------------------------------------------------------------------
 local function is_step_blocked(px, py, pz, nx, nz, reach)
-    for _, h in ipairs({ 0.65, 1.25 }) do
+    -- Include 0.34m shin check so partner never clips horizontally into raised platform/stage sides
+    local sx, sz = -nz * 0.22, nx * 0.22
+    for _, h in ipairs({ 0.34, 0.72, 1.25 }) do
         local orig = Vector3f.new(px, py + h, pz)
         local dest = Vector3f.new(px + nx * reach, py + h, pz + nz * reach)
         local hit, norm = wall_ray(orig, dest)
         if hit then return hit, norm end
     end
+    for _, side in ipairs({ -1, 1 }) do
+        local orig = Vector3f.new(px + sx * side, py + 0.72, pz + sz * side)
+        local dest = Vector3f.new(px + sx * side + nx * reach, py + 0.72, pz + sz * side + nz * reach)
+        local hit, norm = wall_ray(orig, dest)
+        if hit then return hit, norm end
+    end
     return nil, nil
+end
+
+local function apply_actor_separation(enemies)
+    if grace.pos == nil or grace.grab_state == "struggle" then return end
+    local function push_away(ax, ay, az, min_r)
+        if math.abs(ay - grace.pos.y) > 1.35 then return end
+        local dx, dz = grace.pos.x - ax, grace.pos.z - az
+        local d2 = dx * dx + dz * dz
+        if d2 < min_r * min_r then
+            local d = math.sqrt(d2)
+            local ux, uz
+            if d > 0.02 then
+                ux, uz = dx / d, dz / d
+            else
+                local r = grace.yaw + 1.57
+                ux, uz = math.sin(r), math.cos(r)
+            end
+            local push = min_r - d
+            local cand_x = grace.pos.x + ux * push
+            local cand_z = grace.pos.z + uz * push
+            local orig = Vector3f.new(grace.pos.x, grace.pos.y + 0.72, grace.pos.z)
+            local dest = Vector3f.new(cand_x, grace.pos.y + 0.72, cand_z)
+            if wall_ray(orig, dest) == nil then
+                local gy, gok = snap_ground(cand_x, cand_z, grace.pos.y)
+                grace.pos = Vector3f.new(cand_x, gok and gy or grace.pos.y, cand_z)
+            else
+                -- Slide tangentially if pinned against a wall so player isn't blocked in doorways
+                local tx, tz = -uz, ux
+                for _, sgn in ipairs({ 1, -1 }) do
+                    local lx, lz = grace.pos.x + tx * sgn * push, grace.pos.z + tz * sgn * push
+                    if wall_ray(orig, Vector3f.new(lx, grace.pos.y + 0.72, lz)) == nil then
+                        local gy, gok = snap_ground(lx, lz, grace.pos.y)
+                        grace.pos = Vector3f.new(lx, gok and gy or grace.pos.y, lz)
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if player.pos then
+        push_away(player.pos.x, player.pos.y, player.pos.z, 0.74)
+    end
+    if enemies then
+        for i = 1, math.min(#enemies, 4) do
+            local e = enemies[i]
+            if e and e.pos and e.dist < 1.2 then
+                push_away(e.pos.x, e.pos.y, e.pos.z, 0.62)
+            end
+        end
+    end
 end
 
 local function steer_around_obstacles(desired_dir, t_now)
@@ -2329,21 +2670,35 @@ local function update_grace_ai(t_now)
                 if step > 0.002 then
                     local np_x = grace.pos.x + grace.vel.x * dt
                     local np_z = grace.pos.z + grace.vel.z * dt
-                    local target_y = snap_ground_near_player(np_x, np_z, grace.pos.y)
-                    grace.ground_checked = true
-                    local y_rate = (target_y > grace.pos.y) and math.min(1.0, dt * 32.0) or math.min(1.0, dt * 20.0)
-                    grace.pos = Vector3f.new(np_x, grace.pos.y + (target_y - grace.pos.y) * y_rate, np_z)
-                    grace.moving = true
-                    grace.running = want_run or speed_xz > (cfg.move_speed * 0.60)
-                    grace.walk_phase = grace.walk_phase + dt * (grace.running and 11.5 or 7.5)
+                    local target_y, ground_ok = snap_ground_near_player(np_x, np_z, grace.pos.y)
+                    -- Refuse horizontal movement off an ungrounded cliff / void edge to prevent air floating
+                    if not ground_ok then
+                        grace.vel = Vector3f.new(0, 0, 0)
+                        grace.moving = false
+                        grace.running = false
+                    else
+                        grace.ground_checked = true
+                        local y_rate = (target_y > grace.pos.y) and math.min(1.0, dt * 32.0) or math.min(1.0, dt * 28.0)
+                        grace.pos = Vector3f.new(np_x, grace.pos.y + (target_y - grace.pos.y) * y_rate, np_z)
+                        grace.moving = true
+                        grace.running = want_run or speed_xz > (cfg.move_speed * 0.60)
+                        grace.walk_phase = grace.walk_phase + dt * (grace.running and 11.5 or 7.5)
+                        local step_idx = math.floor(grace.walk_phase / math.pi)
+                        if step_idx ~= grace.last_step_idx then
+                            grace.last_step_idx = step_idx
+                            trigger_body_sound(SND_FOOTSTEPS[1 + (step_idx % #SND_FOOTSTEPS)], false)
+                        end
+                    end
                 else
                     grace.moving = false
                     grace.running = false
                 end
             else
                 if not grace.ground_checked or math.abs(grace.pos.y - player.pos.y) > 0.45 then
-                    local target_y = snap_ground_near_player(grace.pos.x, grace.pos.z, grace.pos.y)
-                    grace.pos = Vector3f.new(grace.pos.x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 10.0), grace.pos.z)
+                    local target_y, ground_ok = snap_ground_near_player(grace.pos.x, grace.pos.z, grace.pos.y)
+                    if ground_ok then
+                        grace.pos = Vector3f.new(grace.pos.x, grace.pos.y + (target_y - grace.pos.y) * math.min(1.0, dt * 24.0), grace.pos.z)
+                    end
                     grace.ground_checked = true
                 end
                 grace.moving = false
@@ -2357,7 +2712,7 @@ local function update_grace_ai(t_now)
                     grace.nav_path = nil
                     grace.steer_vec = nil
                     grace.roam_pos = compute_follow_spot()
-                elseif grace.stuck_timer > 2.8 and grace.order_move ~= 2 and to_player > 4.0 then
+                elseif grace.stuck_timer > 8.5 and grace.order_move ~= 2 and to_player > 10.0 then
                     grace.pos = compute_follow_spot()
                     grace.pos = Vector3f.new(grace.pos.x, snap_ground_near_player(grace.pos.x, grace.pos.z, player.pos.y), grace.pos.z)
                     grace.strand_reset = 3
@@ -2462,17 +2817,24 @@ local function update_grace_ai(t_now)
         end
         local upper_aim = want_aim and not urgent_leash
         local mot_id = pick_locomotion_motion(upper_aim)
-        local instant_switch = (grace.moving ~= (grace.l0_key ~= string.format("%d:%d:%d", BT_HANDGUN, BANK_HG_MOVE, MOT_HG_IDLE_CAUTION)
-            and grace.l0_key ~= string.format("%d:%d:%d", BT_HANDGUN, BANK_HG_MOVE, MOT_HG_COMBAT_IDLE)))
-        set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, mot_id, 2, grace.moving and 10.0 or 14.0, anim_spd, t_now, instant_switch)
+        local was_idle = (grace.l0_key == string.format("%d:%d:%d", BT_HANDGUN, BANK_HG_MOVE, MOT_HG_IDLE_CAUTION)
+            or grace.l0_key == string.format("%d:%d:%d", BT_HANDGUN, BANK_HG_MOVE, MOT_HG_COMBAT_IDLE)
+            or grace.l0_key == "")
+        local was_run = grace.l0_key:find(":510", 1, true) ~= nil
+        local instant_switch = (grace.moving == was_idle) or (grace.moving and grace.running ~= was_run)
+        set_layer0_motion(BT_HANDGUN, BANK_HG_MOVE, mot_id, 2, grace.moving and 8.0 or 12.0, anim_spd, t_now, instant_switch)
         update_upper_layer(t_now, dt, upper_aim)
+        update_facial_animation(t_now, upper_aim, enemies)
     else
         update_upper_layer(t_now, dt, false)
+        update_facial_animation(t_now, false, enemies)
     end
 
+    apply_actor_separation(enemies)
     local rtr = grace.root:call("get_Transform")
     rtr:call("set_Position", grace.pos)
     rtr:call("set_Rotation", quat_yaw(grace.yaw))
+    if grace.cc then pcall(grace.cc.call, grace.cc, "warp") end
     grace.tick_ms = grace.tick_ms * 0.8 + ((now() - t_start) * 1000.0) * 0.2
 end
 
@@ -2752,15 +3114,17 @@ re.on_draw_ui(function()
     c, cfg.stealth_assist = imgui.checkbox("Stealth respect in Campaign (hold fire if undetected)", cfg.stealth_assist); changed = changed or c
     c, cfg.zombie_aggro = imgui.checkbox("Zombies target Partner", cfg.zombie_aggro); changed = changed or c
     c, cfg.zombies_can_grab = imgui.checkbox("Zombies can grab Partner", cfg.zombies_can_grab); changed = changed or c
-    c, cfg.use_motion = imgui.checkbox("Native RE9 2-layer animations", cfg.use_motion); changed = changed or c
+    c, cfg.use_motion = imgui.checkbox("Native RE9 3-layer & facial animations", cfg.use_motion); changed = changed or c
     c, cfg.use_navmesh = imgui.checkbox("NavMesh pathfinding (via.navigation)", cfg.use_navmesh); changed = changed or c
     c, cfg.use_trail = imgui.checkbox("Follow player footsteps trail fallback", cfg.use_trail); changed = changed or c
     c, cfg.dodge_player_fire = imgui.checkbox("Dodge player's line of fire", cfg.dodge_player_fire); changed = changed or c
     c, cfg.command_hotkeys = imgui.checkbox("Command Wheel (Hold G + 1-4) & F5-F8", cfg.command_hotkeys); changed = changed or c
-    c, cfg.sound_fx = imgui.checkbox("Gunshot sound FX", cfg.sound_fx); changed = changed or c
+    c, cfg.sound_fx = imgui.checkbox("Combat, footstep & voice audio FX", cfg.sound_fx); changed = changed or c
     c, cfg.los_check = imgui.checkbox("Line-of-sight check", cfg.los_check); changed = changed or c
     c, cfg.show_tag = imgui.checkbox("Show world name / HP tag", cfg.show_tag); changed = changed or c
-    c, cfg.costume = imgui.combo("Partner costume", cfg.costume, COSTUME_LABELS); changed = changed or c
+    local cat_ui = get_costume_catalog(grace.profile)
+    if cfg.costume > #cat_ui.labels then cfg.costume = 1 end
+    c, cfg.costume = imgui.combo("Partner costume", cfg.costume, cat_ui.labels); changed = changed or c
     c, cfg.leash_radius = imgui.slider_float("Max roam radius from player (m)", cfg.leash_radius, 5.0, 22.0, "%.1f"); changed = changed or c
     c, cfg.lead_distance = imgui.slider_float("Scout distance ahead (m)", cfg.lead_distance, 1.0, 8.0, "%.1f"); changed = changed or c
     c, cfg.engage_range = imgui.slider_float("Engage range (m)", cfg.engage_range, 5.0, 30.0, "%.1f"); changed = changed or c
