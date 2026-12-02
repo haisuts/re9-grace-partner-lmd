@@ -6,7 +6,9 @@
   - Attached real `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` components to both weapon instances (`arm0400`/`arm0007`/`arm0303`/`arm0300`) and the partner root, cloning loaded `SoundContainableUserData` cleanly without missing-file warnings.
   - Gunshots now play positional Wwise pistol audio (`502346124` / `2306885167`) directly through the weapon's own `SoundContainer`, plus aim raise/lower clicks, tactical reload clicks, knife/hatchet swing SFX, stride-synced footsteps (`walk_phase`), and character-matched pain/effort vocal cues.
 - **Full Facial Animations (`ch0200_10` & `ch0100_10`):**
-  - Bound the live face sub-mesh `via.motion.Motion` (`Layer 0` emotion, `Layer 1` mouth tension/lipsync, `Layer 2` eyes) with calm idle, alert combat focus, fatigue/low-HP breathing, melee attack grit, grapple struggle, damage grimaces, and natural periodic eye blinking.
+  - Bound the live face sub-mesh `via.motion.Motion` (`Layer 0` emotion, `Layer 1` mouth tension/lipsync, `Layer 2` eyes, using `BlendMode = 1` / `AddBlend` so additive facial delta clips never collapse rest-pose face skin bones on default or alternate outfits) with calm idle, alert combat focus, fatigue/low-HP breathing, melee attack grit, grapple struggle, damage grimaces, and natural periodic eye blinking.
+- **Engine Lifecycle Stability:**
+  - Scheduled partner prefab/component spawning, teardown (`SoundMotionSequence` / `CharacterController` / `NavigationSurface`), and combat `HitPoint` damage flushes inside RE9's safe `app.GuiAutoSaveFlowController.update` phase, preventing worker-thread `LockOnTargetDriver` / `MeshController` crashes or freezes during character/costume switches and armed enemy kills.
 - **Real Alt Costumes via RE9 `MontageManager.Catalog`:**
   - Replaced legacy `.mesh`/`_00.mdf2` overrides with native `MontageManager.Catalog` preset instantiation (`Outfit #001`, `#004`, `#006`, `#007`, `#012`, `#013`, `#100` for Grace; distinct Leon presets too), loading each outfit's genuine prefabs, materials, coats, and hair strands natively.
 - **Solid Character Collision (`CharacterController` + Actor Separation):**
@@ -19,7 +21,9 @@
   - Оружие (`arm0400`/`arm0007`/`arm0303`/`arm0300`) и тело напарника теперь используют нативные `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` с клонированием `SoundContainableUserData` без `[Missing file]`.
   - Работают выстрелы из пистолета, щелчки прицела/перезарядки, взмахи ножа/топора, шаги в такт циклу ходьбы (`walk_phase`) и реплики боли/усилия при совпадении голосовой базы персонажа.
 - **Живая лицевая анимация (`ch0200_10` и `ch0100_10`):**
-  - Подключён 3-слойный лицевой контроллер (`Layer 0` эмоции, `Layer 1` мимика рта, `Layer 2` моргание раз в ~3–4.6 с) с реакциями на бой, прицеливание, низкое HP, удары, захваты и урон.
+  - Подключён 3-слойный лицевой контроллер (`Layer 0` эмоции, `Layer 1` мимика рта, `Layer 2` моргание раз в ~3–4.6 с) в режиме **`BlendMode = 1 (AddBlend)`** (сохраняет базовую геометрию костей кожи лица на всех костюмах, включая `Outfit #001`) с реакциями на бой, прицеливание, низкое HP, удары, захваты и урон.
+- **Стабильность жизненного цикла и боя:**
+  - Создание/удаление префабов и компонентов напарника (`SoundMotionSequence`, `CharacterController`, `NavigationSurface`) и применение урона (`HitPoint`) перенесены в безопасную фазу `app.GuiAutoSaveFlowController.update`, исключая конфликты с `LockOnTargetDriver` и зависания/вылеты при смене персонажей, костюмов и убийстве вооружённых врагов.
 - **Рабочие альтернативные костюмы из `MontageManager.Catalog`:**
   - Вместо сломанной подмены `.mesh` / `_00.mdf2` напарник теперь спавнит оригинальные пресеты костюмов движка RE9 (`Outfit #001`, `#004`, `#006`, `#007`, `#012`, `#013`, `#100` для Грейс и костюмы Леона) со своими материалами, одеждой и волосами.
 - **Коллизия тел (`CharacterController` + раздвижка капсул):**

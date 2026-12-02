@@ -627,6 +627,8 @@ local grace = {
     melee_until = 0,
     melee_cooldown_until = 0,
     recent_stagger = {},   -- [addr] = expire_time
+    pending_damage = {},   -- queued for post-UpdateBehavior flush so onDeadEquip/dropWeapon stays safe
+    respawn_requested = false,
     -- Aggro, HP & grab/death state
     hp = cfg.max_hp,
     dead = false,
@@ -680,11 +682,22 @@ local function set_active_weapon_visual(use_melee)
 end
 
 local function destroy_grace()
+    if grace.sms then
+        pcall(grace.sms.call, grace.sms, "removeWeaponContainer")
+        pcall(grace.sms.call, grace.sms, "onUnload")
+        pcall(grace.sms.call, grace.sms, "set_Enabled", false)
+    end
+    if grace.cc then pcall(grace.cc.call, grace.cc, "set_Enabled", false) end
+    if grace.nav_surf then pcall(grace.nav_surf.call, grace.nav_surf, "set_Enabled", false) end
+    if grace.sc then pcall(grace.sc.call, grace.sc, "stopAll") end
+    if grace.weapon_sc then pcall(grace.weapon_sc.call, grace.weapon_sc, "stopAll") end
+    if grace.melee_sc then pcall(grace.melee_sc.call, grace.melee_sc, "stopAll") end
     if grace.muzzle and grace.muzzle.go then destroy_go(grace.muzzle.go) end
     if grace.melee_weapon then destroy_go(grace.melee_weapon) end
     if grace.weapon and grace.weapon ~= grace.root then destroy_go(grace.weapon) end
     for _, p in ipairs(grace.parts) do destroy_go(p) end
     if grace.root then destroy_go(grace.root) end
+    grace.pending_damage = {}
     grace.state = "idle"
     grace.loads = {}
     grace.root = nil
@@ -945,12 +958,18 @@ local function extract_weapon_resources(pfb_path)
     end
     local wsc = tmp:call("getComponent(System.Type)", TYPE_SOUND)
     if wsc then
+        local t_snd_ud = sdk.find_type_definition("soundlib.SoundContainableUserData")
         local udl = wsc:get_field("_UserDataList")
         local n = udl and udl:call("get_Count") or 0
         entry.snd_uds = {}
         for i = 0, n - 1 do
             local u = udl:call("get_Item", i)
-            if u then entry.snd_uds[#entry.snd_uds + 1] = u:add_ref_permanent() end
+            if u then
+                local td = u:get_type_definition()
+                if t_snd_ud == nil or (td and td:is_a(t_snd_ud)) then
+                    entry.snd_uds[#entry.snd_uds + 1] = u:add_ref_permanent()
+                end
+            end
         end
     end
     destroy_go(tmp)
@@ -1393,6 +1412,10 @@ local function spawn_step()
                     local fmot = go:call("getComponent(System.Type)", TYPE_MOTION)
                     if fmot then
                         pcall(fmot.call, fmot, "setLayerCount", 3)
+                        for fi = 0, 2 do
+                            local ok_fl, flyr = pcall(fmot.call, fmot, "getLayer", fi)
+                            if ok_fl and flyr then pcall(flyr.call, flyr, "set_BlendMode", 1) end
+                        end
                         grace.face_mot = fmot:add_ref()
                     end
                 end
@@ -1545,7 +1568,8 @@ local function set_face_layer(lyr_idx, bank, mot, wrap_mode, blend_frames, blend
         grace[cache_field] = key
         pcall(function()
             lyr:call("set_WrapMode", wrap_mode)
-            lyr:call("set_BlendMode", 0)
+            -- Facial rigs in RE Engine use additive delta motions over the rest pose; Overwrite (0) collapses skin bones to the head origin.
+            lyr:call("set_BlendMode", 1)
             lyr:call(
                 "changeMotion(System.UInt32, System.UInt32, System.Single, System.Single, via.motion.InterpolationMode, via.motion.InterpolationCurve)",
                 bank, mot, 0.0, blend_frames, 1, 0)
@@ -1832,18 +1856,45 @@ local function find_shoot_target(enemies, t_now)
     return nil
 end
 
-local function shoot_enemy(target, t_now)
+local function flush_pending_damage()
+    local q = grace.pending_damage
+    if q == nil or #q == 0 then return end
+    grace.pending_damage = {}
     if M_ADD_HP == nil then return end
-    local was_dead = target.ctx:call("get_IsDead")
-    local lethal = target.cur <= cfg.shot_damage
-    pcall(M_ADD_HP.call, M_ADD_HP, target.hp, cfg.shot_damage, false, lethal)
-    if M_ADD_RHP then
-        pcall(M_ADD_RHP.call, M_ADD_RHP, target.hp, cfg.reaction_damage, false, false)
-        local ok_rr, r_ratio = pcall(target.hp.call, target.hp, "get_ReactionHPRatio")
-        if ok_rr and type(r_ratio) == "number" and r_ratio <= 0.25 then
-            grace.recent_stagger[target.addr] = t_now + 2.5
+    local t_now = now()
+    for _, item in ipairs(q) do
+        local ok_alive, alive = pcall(function()
+            return item.ctx and item.hp and item.ctx:call("get_IsSpawn") and not item.ctx:call("get_IsDead")
+        end)
+        if ok_alive and alive then
+            local ok_cur, cur = pcall(item.hp.call, item.hp, "get_CurrentHitPoint")
+            if ok_cur and type(cur) == "number" and cur > 0 then
+                local lethal = cur <= item.dmg
+                pcall(M_ADD_HP.call, M_ADD_HP, item.hp, item.dmg, false, lethal)
+                local ok_dead, is_dead = pcall(item.ctx.call, item.ctx, "get_IsDead")
+                if ok_dead and is_dead then
+                    grace.kills = grace.kills + 1
+                elseif M_ADD_RHP and item.rhp and item.rhp > 0 then
+                    pcall(M_ADD_RHP.call, M_ADD_RHP, item.hp, item.rhp, false, false)
+                    local ok_rr, r_ratio = pcall(item.hp.call, item.hp, "get_ReactionHPRatio")
+                    if ok_rr and type(r_ratio) == "number" and r_ratio <= 0.25 and item.addr and item.addr ~= 0 then
+                        grace.recent_stagger[item.addr] = t_now + 2.5
+                    end
+                end
+            end
         end
     end
+end
+
+local function shoot_enemy(target, t_now)
+    if M_ADD_HP == nil then return end
+    grace.pending_damage[#grace.pending_damage + 1] = {
+        ctx = target.ctx,
+        hp = target.hp,
+        addr = target.addr,
+        dmg = cfg.shot_damage,
+        rhp = cfg.reaction_damage,
+    }
     grace.last_shot = t_now
     grace.recoil = 1.0
     grace.shots_fired = grace.shots_fired + 1
@@ -1872,9 +1923,6 @@ local function shoot_enemy(target, t_now)
 
     trigger_muzzle_flash(t_now)
     trigger_shot_sound()
-    if not was_dead and target.ctx:call("get_IsDead") then
-        grace.kills = grace.kills + 1
-    end
 end
 
 local function execute_melee_attack(target, use_finisher, t_now)
@@ -1889,17 +1937,15 @@ local function execute_melee_attack(target, use_finisher, t_now)
     grace.target_hp = target.cur
 
     local dmg = use_finisher and math.floor(cfg.melee_damage * 1.35) or cfg.melee_damage
-    local was_dead = target.ctx:call("get_IsDead")
-    local lethal = target.cur <= dmg
-    pcall(M_ADD_HP.call, M_ADD_HP, target.hp, dmg, false, lethal)
-    if M_ADD_RHP then
-        pcall(M_ADD_RHP.call, M_ADD_RHP, target.hp, 380, false, false)
-    end
+    grace.pending_damage[#grace.pending_damage + 1] = {
+        ctx = target.ctx,
+        hp = target.hp,
+        addr = target.addr,
+        dmg = dmg,
+        rhp = 380,
+    }
     grace.melee_hits = grace.melee_hits + 1
     if target.td_addr ~= 0 then grace.recent_aggro[target.td_addr] = t_now + 8.0 end
-    if not was_dead and target.ctx:call("get_IsDead") then
-        grace.kills = grace.kills + 1
-    end
 
     -- Alternate cleanly between Knife/Hatchet attack (Layer 1 upper), spin finisher (Leon), and Push (Layer 0)
     grace.face_atk_until = t_now + 0.75
@@ -2898,7 +2944,11 @@ end
 -- Safe LMD launcher (works from Title screen or mid-game)
 -------------------------------------------------------------------------------------------------
 local pending_lmd_scene = nil
-local gui_jump_hooked = false
+local gui_lifecycle_hooked = false
+
+local function request_respawn()
+    grace.respawn_requested = true
+end
 
 local function execute_lmd_jump(sc)
     local st = sdk.get_managed_singleton("app.SceneTransitionManager")
@@ -2925,21 +2975,39 @@ local function execute_lmd_jump(sc)
 end
 
 local function schedule_lmd_launch(scene_name)
-    local sc = scene_name or LMD_STAGES[cfg.lmd_stage] or "Chap1_10"
-    pending_lmd_scene = sc
-    if player.go ~= nil and not gui_jump_hooked then
-        local t_gas = sdk.find_type_definition("app.GuiAutoSaveFlowController")
-        local m_upd = t_gas and t_gas:get_method("update")
-        if m_upd then
-            gui_jump_hooked = true
-            sdk.hook(m_upd, function()
-                local target_sc = pending_lmd_scene
-                if target_sc ~= nil and player.go ~= nil then
-                    pending_lmd_scene = nil
-                    pcall(execute_lmd_jump, target_sc)
-                end
-            end, nil)
-        end
+    pending_lmd_scene = scene_name or LMD_STAGES[cfg.lmd_stage] or "Chap1_10"
+end
+
+local function gui_lifecycle_tick()
+    flush_pending_damage()
+    if pending_lmd_scene ~= nil then
+        local target_sc = pending_lmd_scene
+        pending_lmd_scene = nil
+        pcall(execute_lmd_jump, target_sc)
+        return
+    end
+    if not should_be_active() then
+        grace.respawn_requested = false
+        if grace.state ~= "idle" then destroy_grace() end
+        return
+    end
+    local want_key = desired_partner_key()
+    if grace.respawn_requested or grace.state == "idle" or grace.costume ~= cfg.costume or grace.profile_key ~= want_key then
+        grace.respawn_requested = false
+        begin_spawn_grace()
+    elseif grace.state == "loading" then
+        spawn_step()
+    end
+end
+
+do
+    local t_gas = sdk.find_type_definition("app.GuiAutoSaveFlowController")
+    local m_upd = t_gas and t_gas:get_method("update")
+    if m_upd then
+        gui_lifecycle_hooked = true
+        sdk.hook(m_upd, function()
+            pcall(gui_lifecycle_tick)
+        end, nil)
     end
 end
 
@@ -2950,22 +3018,12 @@ re.on_pre_application_entry("UpdateBehavior", function()
     local t_now = now()
     update_player_state()
     poll_order_hotkeys(t_now)
-    if pending_lmd_scene ~= nil and player.go == nil then
-        local sc = pending_lmd_scene
-        pending_lmd_scene = nil
-        pcall(execute_lmd_jump, sc)
-        return
+    if not gui_lifecycle_hooked then
+        gui_lifecycle_tick()
     end
-    if not should_be_active() then
-        if grace.state ~= "idle" then destroy_grace() end
-        return
-    end
-    local want_key = desired_partner_key()
-    if grace.state == "idle" or grace.costume ~= cfg.costume or grace.profile_key ~= want_key then
-        begin_spawn_grace()
-    elseif grace.state == "loading" then
-        spawn_step()
-    elseif grace.state == "ready" then
+    if should_be_active() and grace.state == "ready"
+        and not grace.respawn_requested
+        and grace.costume == cfg.costume and grace.profile_key == desired_partner_key() then
         update_grace_ai(t_now)
     end
 end)
@@ -3135,7 +3193,7 @@ re.on_draw_ui(function()
     if changed then save_cfg() end
 
     if imgui.button("Respawn Partner") then
-        if should_be_active() then begin_spawn_grace() end
+        if should_be_active() then request_respawn() end
     end
     imgui.same_line()
     if imgui.button("Teleport Partner to Player") and grace.state == "ready" and player.pos then
@@ -3166,7 +3224,7 @@ _G.grace_partner_lmd = {
     cfg = cfg,
     player = player,
     grace = grace,
-    respawn = begin_spawn_grace,
+    respawn = request_respawn,
     destroy = destroy_grace,
     launch_lmd = schedule_lmd_launch,
     revive = revive_grace,
