@@ -16,13 +16,14 @@
 - **Costumes (`ch0200` + `ch0250`), Jacket Clipping Fix & Hair Strands Toggle:**
   - Added **`ch0250` (`FBI / Flashback #000–#001`)** presets from `MontageManager.Catalog` with descriptive outfit labels.
   - Added **`Enable Hair Strands across Grace outfits`** (substitutes `ch0200_21_000.pfb` Hair Strands across all outfits, including T-shirt outfits and `ch0250`).
-  - Disabled unguided `GpuCloth` sag (`ActorGpuCloth = false`, `BlendWeight = 0.0`) on spawned outer jackets (`45_*`) so jackets keep their rigid skinned silhouette over inner tops without caving into the torso.
+  - Disabled unguided `GpuCloth` sag (`ActorGpuCloth = false`, `BlendWeight = 0.0`) on spawned outer jackets (`45_*`) and applied subtle inner-top scale tucking (`40_*` `(0.965, 1.0, 0.955)`) when a jacket is worn so jackets never clip through the torso.
 - **Audio Fixes (No Reload Loop, Footstep Material Trigger, Reduced Muzzle Flash) & Order Responses:**
   - Eliminated the continuous background `"click, click, click"` noise by replacing the looping `SND_RELOAD_CLICK` (`1829826749`) call with a single one-shot handling cue, pausing `SoundMotionSequence` during reload, and calling `stopTriggered` + `stopAll` when reload completes.
   - Updated footstep cues to call `SoundContainer.triggerMaterial` before fallback triggers, and added a **Muzzle flash brightness** slider (`0.00–1.00`, default **`0.12`** — `~264` intensity instead of `2200` glare).
   - Added **Partner Command Responses** (`"Sure, on my way!"`, `"Got it, holding here!"`, `"Leaving none standing!"`, `"Got one!"`) with mouth animation, cue SFX, and world subtitle text when issuing orders or defeating threats (notes: full `ch0200` voice lines remain silent in Leon's `cp_A000` chapters where RE9 does not mount Grace's `.sbnk` dialogue banks).
-- **Contextual Melee (`Shove` & `Kick`) & RE5/RE6 Controller Commands:**
+- **Contextual Melee (`Shove` & `Kick`), Fixed Random Stumbling/Invisible Hits & RE5/RE6 Controller Commands:**
   - Grace now cycles contextual **`MELEE SHOVE` (`61`)**, **`MELEE KICK` (`62`)**, and **`LOW KICK` (`50`)** (`Attack` bank `6`) alongside her combat knife slashes.
+  - Fixed a bug in `update_grab_and_melee` where `Layer 0` melee animations were overwritten by `MOT_DMG_PUSH_L` (which made Grace appear to stumble randomly and hid her kicks/shoves), and restricted zombie grab/flinch reactions to standing, non-staggered enemies actually facing Grace (`dot > 0.45`) so enemies no longer trigger invisible hits.
   - Added **Controller Orders** via `via.hid.GamePad` (`LB + D-Pad`, `L3 + D-Pad`, `Hold D-Pad 0.35s`, or `D-Pad Instant Tap`) with an updated HUD Command Wheel.
 
 ### Русский

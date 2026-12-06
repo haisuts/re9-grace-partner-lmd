@@ -655,6 +655,7 @@ local grace = {
     voice_until = 0,
     weapon_idx = 1,
     hair_strands = true,
+    melee_anim = nil,
     l1_key = "",
     l1_blend = 0.0,
     l1_mode = "off",       -- off | hold_start | hold | shoot | reload | melee_upper
@@ -1095,7 +1096,20 @@ local function bind_strands()
 end
 
 local function bind_cloth_and_physics()
+    local has_jacket = false
     for _, go in ipairs(grace.parts) do
+        local nm = go:call("get_Name") or ""
+        if nm:find("_45_") then
+            has_jacket = true
+            break
+        end
+    end
+    for _, go in ipairs(grace.parts) do
+        local nm = go:call("get_Name") or ""
+        if has_jacket and nm:find("_40_") then
+            local tr = go:call("get_Transform")
+            if tr then pcall(tr.call, tr, "set_LocalScale", Vector3f.new(0.965, 1.0, 0.955)) end
+        end
         -- Keep GpuCloth in rigid skinned bind pose (BlendWeight = 0) so outer jackets (45_*) never sag into inner torso/hoodie (40_*) without PlayerMeshController
         local agc = X.t_agc and go:call("getComponent(System.Type)", X.t_agc)
         if agc then
@@ -2248,12 +2262,8 @@ local function execute_melee_attack(target, use_finisher, t_now)
         local cmot = (c_style == 0) and X.atk_pushf or ((c_style == 1) and X.atk_kickf or X.atk_lowk)
         grace.grab_state = "melee"
         grace.grab_phase_until = t_now + ((c_style == 1) and 0.92 or 0.74)
+        grace.melee_anim = { bt = 0, b = X.bank_atk, id = cmot, spd = 1.45 }
         set_layer0_motion(0, X.bank_atk, cmot, 0, 4.0, 1.45, t_now, true)
-    elseif (grace.melee_hits % 3 == 0) and not use_finisher then
-        set_active_weapon_visual(false)
-        grace.grab_state = "melee"
-        grace.grab_phase_until = t_now + 0.68
-        set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45)
     else
         set_active_weapon_visual(true)
         trigger_weapon_sound(prof.key == "grace" and SND_KNIFE_SLASH or SND_AXE_SLASH, true)
@@ -2361,7 +2371,10 @@ local function update_grab_and_melee(enemies, t_now, dt)
 
     if grace.grab_state == "melee" or grace.grab_state == "melee_upper" then
         if grace.grab_state == "melee" then
-            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_PUSH_L, 0, 4.0, 1.45, t_now, true)
+            local ma = grace.melee_anim
+            if ma then
+                set_layer0_motion(ma.bt, ma.b, ma.id, 0, 4.0, ma.spd or 1.45, t_now, false)
+            end
         else
             local stepped = false
             local tgt = enemies[1]
@@ -2460,27 +2473,35 @@ local function update_grab_and_melee(enemies, t_now, dt)
         end
     end
 
-    -- Priority 2: Zombie grabs partner if melee is on cooldown (and in direct LOS)
-    if cfg.zombies_can_grab and closest.has_los and closest.dist < 1.55 and t_now >= grace.grab_cooldown_until then
-        if closest.kind:find("cp_B00") then
-            if apply_grace_damage(85, t_now) then return true end
-            set_active_weapon_visual(false)
-            grace.grab_state = "struggle"
-            grace.grab_phase_until = t_now + 1.25
-            grace.grab_enemy = closest
-            grace.vel = Vector3f.new(0, 0, 0)
-            grace.moving = false
-            grace.running = false
-            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, grace.profile.dmg_grab, 2, 6.0, 1.1)
-        else
-            if apply_grace_damage(140, t_now) then return true end
-            set_active_weapon_visual(false)
-            grace.grab_state = "flinch"
-            grace.grab_phase_until = t_now + 0.65
-            grace.grabs_survived = grace.grabs_survived + 1
-            set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_MED_F, 0, 4.0, 1.3)
+    -- Priority 2: Zombie grabs/hits partner ONLY when standing, not staggered, facing partner directly (prevents "invisible hit / random stumble")
+    if cfg.zombies_can_grab and closest.has_los and not closest.down and not closest.staggered
+            and closest.dist < 1.25 and t_now >= grace.grab_cooldown_until then
+        local z_rot = closest.go and closest.go:call("get_Transform"):call("get_Rotation")
+        local z_fwd = z_rot and (z_rot * Vector3f.new(0, 0, 1))
+        local to_g = grace.pos - closest.pos
+        local to_g_l = math.max(0.1, math.sqrt(to_g.x * to_g.x + to_g.z * to_g.z))
+        local facing_partner = z_fwd and (((z_fwd.x * to_g.x + z_fwd.z * to_g.z) / to_g_l) > 0.45) or false
+        if facing_partner then
+            if closest.kind:find("cp_B00") then
+                if apply_grace_damage(85, t_now) then return true end
+                set_active_weapon_visual(false)
+                grace.grab_state = "struggle"
+                grace.grab_phase_until = t_now + 1.25
+                grace.grab_enemy = closest
+                grace.vel = Vector3f.new(0, 0, 0)
+                grace.moving = false
+                grace.running = false
+                set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, grace.profile.dmg_grab, 2, 6.0, 1.1)
+            else
+                if apply_grace_damage(140, t_now) then return true end
+                set_active_weapon_visual(false)
+                grace.grab_state = "flinch"
+                grace.grab_phase_until = t_now + 0.65
+                grace.grabs_survived = grace.grabs_survived + 1
+                set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_MED_F, 0, 4.0, 1.3)
+            end
+            return true
         end
-        return true
     end
     return false
 end
