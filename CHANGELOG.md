@@ -1,5 +1,54 @@
 # Changelog / История изменений
 
+## [4.3.0] - 2026-12-06
+### English
+- **Staircase & Ladder Traversal + Stair Animations:**
+  - Fixed `is_step_blocked` (`0.34 m` shin ray) so walkable stairs and raised platforms up to `+0.52 m` step height are no longer treated as solid walls, allowing partners to walk and run smoothly up/down staircases with native `ch0200` stair climb/descend/walk locomotion (`5150` / `5155` / `2302`).
+  - Added automatic **Ladder Climb / Descend** traversal (`Gimmick` bank `500` climb `30` / descend `130` animations + smooth vertical traversal) when the player climbs or descends ladders nearby (toggleable in menu).
+- **Non-Orbiting Idle Behavior & Sliding Reduction:**
+  - Added **`Stay calm nearby (don't revolve behind player)`** (enabled by default): when you turn toward or walk close to inspect your partner (`<= 3.3–4.4 m`), she stays put and faces toward you instead of revolving behind your back or rotating away with your camera.
+  - Tightened velocity/motion stop cutoff (`0.32 m/s`) and synced playback speed during stair/walk/run switches to eliminate remaining sliding.
+- **Pause & Inventory Freeze:**
+  - Partners now freeze completely in place (`via.motion.Motion.set_Speed(0.0)`, AI timers and muzzle flash paused) whenever the Inventory, Item Box, Pause Menu, Map, or `app.PauseManager` pause state is active.
+- **Requiem Hammer Model Fix (`arm0400`) & Full Weapon Selector:**
+  - `extract_weapon_resources` / `create_weapon_go` now reads and applies each weapon prefab's native `PartsEnable` mask (disabling Requiem `arm0400` parts `1` and `5` at the hammer/cylinder area).
+  - Added **Grace Weapon** and **Leon Weapon** dropdown selectors featuring `arm0400`, `arm0000`–`arm0008`, `arm0100`/`arm0103`, and `arm0200`–`arm0204` with live hot-swap support.
+- **Costumes (`ch0200` + `ch0250`), Jacket Clipping Fix & Hair Strands Toggle:**
+  - Added **`ch0250` (`FBI / Flashback #000–#001`)** presets from `MontageManager.Catalog` with descriptive outfit labels.
+  - Added **`Enable Hair Strands across Grace outfits`** (substitutes `ch0200_21_000.pfb` Hair Strands across all outfits, including T-shirt outfits and `ch0250`).
+  - Disabled unguided `GpuCloth` sag (`ActorGpuCloth = false`, `BlendWeight = 0.0`) on spawned outer jackets (`45_*`) so jackets keep their rigid skinned silhouette over inner tops without caving into the torso.
+- **Audio Fixes (No Reload Loop, Footstep Material Trigger, Reduced Muzzle Flash) & Order Responses:**
+  - Eliminated the continuous background `"click, click, click"` noise by replacing the looping `SND_RELOAD_CLICK` (`1829826749`) call with a single one-shot handling cue, pausing `SoundMotionSequence` during reload, and calling `stopTriggered` + `stopAll` when reload completes.
+  - Updated footstep cues to call `SoundContainer.triggerMaterial` before fallback triggers, and added a **Muzzle flash brightness** slider (`0.00–1.00`, default **`0.12`** — `~264` intensity instead of `2200` glare).
+  - Added **Partner Command Responses** (`"Sure, on my way!"`, `"Got it, holding here!"`, `"Leaving none standing!"`, `"Got one!"`) with mouth animation, cue SFX, and world subtitle text when issuing orders or defeating threats (notes: full `ch0200` voice lines remain silent in Leon's `cp_A000` chapters where RE9 does not mount Grace's `.sbnk` dialogue banks).
+- **Contextual Melee (`Shove` & `Kick`) & RE5/RE6 Controller Commands:**
+  - Grace now cycles contextual **`MELEE SHOVE` (`61`)**, **`MELEE KICK` (`62`)**, and **`LOW KICK` (`50`)** (`Attack` bank `6`) alongside her combat knife slashes.
+  - Added **Controller Orders** via `via.hid.GamePad` (`LB + D-Pad`, `L3 + D-Pad`, `Hold D-Pad 0.35s`, or `D-Pad Instant Tap`) with an updated HUD Command Wheel.
+
+### Русский
+- **Подъём по ступенькам/лестницам и анимации лестниц:**
+  - Исправлена проверка `is_step_blocked` (луч `0.34 м`): проходимые ступеньки и пороги до `+0.52 м` больше не считаются стеной, а при движении вверх/вниз включаются нативные анимации лестниц (`5150` / `5155` / `2302`).
+  - Добавлен подъём и спуск по вертикальным стремянкам (банк `500` `Gimmick`: `30` / `130` + плавный вертикальный переход к игроку).
+- **Прекращение кружения вокруг игрока и уменьшение скольжения:**
+  - Новая опция **`Stay calm nearby`** (вкл. по умолчанию): когда вы подходите или поворачиваетесь к Грейс, чтобы рассмотреть её спереди, она больше не обегает вас за спину и не вертится синхронно с вашей камерой.
+  - Ужесточён порог остановки (`0.32 м/с`) и синхронизирована скорость анимации шага/бега/лестницы против скольжения.
+- **Пауза напарника при открытии инвентаря и меню:**
+  - При открытом инвентаре, ящике, карте или меню паузы напарник замирает на месте (`Motion.set_Speed(0)`, ИИ и таймеры на паузе).
+- **Исправление модели молота Requiem (`arm0400`) и выбор оружия:**
+  - При спавне оружия теперь переносится маска `PartsEnable` (отключает лишние части `1` и `5` на `arm0400`).
+  - Добавлен выбор оружия в меню (**Grace Weapon** / **Leon Weapon**): `Requiem`, пистолеты `arm0000–0008`, дробовики `arm0100/0103`, ПП/винтовки `arm0200–0204` с горячей заменой без респавна.
+- **Костюмы (`ch0200` + `ch0250`), фикс просвечивания куртки и Hair Strands:**
+  - Добавлены костюмы **`ch0250` (`FBI / Flashback #000–#001`)** и понятные названия пресетов.
+  - Добавлена опция **`Enable Hair Strands across Grace outfits`** — физические пряди волос (`ch0200_21_000`) теперь доступны на любом костюме, включая футболки и `ch0250`.
+  - Отключено провисание `GpuCloth` (`BlendWeight = 0`) на куртках `45_*`, чтобы верхняя куртка держала чёткий силуэт и не проваливалась внутрь толстовки/торса.
+- **Исправление звука перезарядки, шаги, приглушение вспышки и реакции на приказы:**
+  - Убран бесконечный фоновый шум `click, click, click` (убран зацикленный вызов `1829826749`, `SoundMotionSequence` ставится на паузу во время перезарядки с `stopTriggered`/`stopAll` по окончании).
+  - Шаги переведены на `SoundContainer.triggerMaterial` с фоллбэком; добавлен слайдер яркости дульной вспышки (**Muzzle flash brightness**, по умолчанию **`0.12`** — на ~88% мягче прежнего).
+  - Добавлены текстовые ответы на приказы и фраги (`"Sure, on my way!"`, `"Got it!"`, `"Leaving none standing!"`, `"Got one!"`) с мимикой рта и звуковой отбивкой (примечание: озвученные банки диалогов Грейс `ch0200` физически не загружены игрой в главах Леона `cp_A000`).
+- **Контекстный ближний бой (Толчок / Пинок) и управление с геймпада (RE5/RE6):**
+  - В ближнем бою Грейс теперь чередует контекстные толчки (`61`), высокие и низкие пинки (`62` / `50`) из банка `Attack (6)` с ударами ножом.
+  - Добавлены приказы с контроллера (`LB + D-Pad`, `L3 + D-Pad`, удержание `D-Pad 0.35 с` или нажатие `D-Pad`).
+
 ## [4.2.0] - 2026-12-02
 ### English
 - **Audio Engine Overhaul (Gunfire, Weapon Foley, Reloads, Melee, Footsteps & Voice):**

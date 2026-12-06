@@ -14,7 +14,13 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 <a id="english"></a>
 ## English
 
-### Highlights (v4.2.0)
+### Highlights (v4.3.0)
+- **Stairs, Ladders, Inventory Pause & No-Orbit Polish (`v4.3.0`):**
+  - Fixed `0.34 m` shin blockers so partners walk/run cleanly up & down staircases (`5150`/`5155`/`2302` stair animations), added automatic **ladder climbing/descending** (`Gimmick` bank `500`), added **Inventory / Pause Menu freeze** (`Motion.set_Speed(0)`), reduced sliding, and kept partners from revolving behind your back when turning to look at them (**`Stay calm nearby`**).
+- **Weapon Selector, Requiem Fix, Distinct `ch0250` Outfits & Hair Strands (`v4.3.0`):**
+  - Copied prefab `PartsEnable` masks to fix Requiem (`arm0400`) hammer geometry, added **Grace Weapon** & **Leon Weapon** dropdown selectors (Requiem, handguns, shotguns, SMGs), added **`ch0250` (`FBI / Flashback`)** outfits, fixed `GpuCloth` sag clipping through jackets (`45_*`), and added **`Enable Hair Strands across Grace outfits`**.
+- **Clean Reload Audio, Softer Muzzle Flash, Order Responses, Contextual Melee & Controller Orders (`v4.3.0`):**
+  - Eliminated looping background reload clicks (`SND_RELOAD_CLICK`), added adjustable **Muzzle flash brightness** (default `0.12`), added **order & kill subtitle responses** with facial lip sync, added contextual **Shove / Kick** animations (`Attack` bank `6`) alongside knife melee, and added **RE5/RE6-style Controller Orders** (`LB + D-Pad`, `L3 + D-Pad`, Hold/Tap `D-Pad`).
 - **Full Combat Audio & Facial Animations (`v4.2.0`):**
   - Real `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` integration on both partner and weapon prefabs (`arm0400`/`arm0007`/`arm0303`/`arm0300`): positional pistol gunshots, aim/reload clicks, melee slashes, stride-synced footsteps, and facial animations (`Emotion`, mouth tension, periodic blinking).
 - **Working Alt Costumes, Solid Body Collision & Platform/Stair Grounding (`v4.2.0`):**
@@ -41,15 +47,15 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
   - Launch LMD stages (`Chap1_10`–`Chap5_03`) from the Title screen or mid-game, and toggle **`Disable Invincibility (Show HP)`** for configurable HP (`200–3000`), overhead 3D tag + 2D HP bar, knockdown at `0 HP`, and **`Revive / Heal Partner`**.
 
 ### Quick Controls
-| Key / Menu | Action |
+| Key / Button / Menu | Action |
 |---|---|
-| `Insert` → `Script Generated UI` → `AI Partner: Grace & Leon (Campaign + LMD)` | Open full settings, personality, stats & LMD launcher |
-| Hold `G` + `1 / 2 / 3 / 4` | Open HUD Command Wheel & pick order |
-| `F5` / `F6` / `F7` / `F8` | Instant orders: `Follow` / `Hold Position` / `Attack Target` / `Hold-Free Fire` |
+| `Insert` → `Script Generated UI` → `AI Partner: Grace & Leon (Campaign + LMD)` | Open full settings, weapon/costume selectors, stats & LMD launcher |
+| Hold `G` + `1 / 2 / 3 / 4` or `LB + D-Pad` (Controller) | Open HUD Command Wheel & pick order |
+| `F5` / `F6` / `F7` / `F8` or `LB + D-Up/Down/Right/Left` | Instant orders: `Follow` / `Hold Position` / `Attack Target` / `Hold-Free Fire` |
 
 ### Requirements & Installation
 1. Install **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) in your RE9 root directory.
-2. Download **`Grace_Partner_v4.2.0.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
+2. Download **`Grace_Partner_v4.3.0.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
 
 ---
 
@@ -58,7 +64,13 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 Автономный Lua-мод на базе **REFramework** для **Resident Evil Requiem (RE9)**, добавляющий умного **ИИ-напарника** сразу для всей **Сюжетной кампании** и режима **Leon Must Die (`OneSideL`)**: **Грейс Эшкрофт (`ch0200`)** сражается рядом с Леоном, а **Леон С. Кеннеди (`ch0100`)** прикрывает Грейс — с нативной навигацией по NavMesh RE9, прицелом по костям врага, ближним боем, уклонением с линии огня, личностями ИИ и колесом приказов.
 
-### Основные возможности (v4.2.0)
+### Основные возможности (v4.3.0)
+- **Лестницы, стремянки, пауза в инвентаре и отсутствие кружения за спину (`v4.3.0`):**
+  - Исправлена блокировка ступенек и порогов (проходимы до `+0.52 м`) с анимациями подъёма/спуска по ступенькам (`5150`/`5155`/`2302`), добавлен подъём/спуск по стремянкам, заморозка напарника при открытии инвентаря и меню паузы, и защита от «кружения» за спину игрока (`Stay calm nearby`).
+- **Выбор оружия, фикс Requiem, костюмы `ch0250` и Hair Strands (`v4.3.0`):**
+  - Исправлена геометрия курка Requiem (`arm0400` через маску `PartsEnable`), добавлены выпадающие списки оружия для Грейс и Леона, костюмы `ch0250` (`FBI / Flashback`), исправлен клиппинг спины куртки `45_*` и добавлена опция **`Enable Hair Strands across Grace outfits`**.
+- **Чистый звук перезарядки, мягкая вспышка, реакции на приказы, пинки/толчки и геймпад (`v4.3.0`):**
+  - Убран зацикленный фон щелчков перезарядки (`click, click, click`), яркость дульной вспышки снижена (слайдер `Muzzle flash brightness`, по умолчанию `0.12`), добавлены реакции на команды с мимикой рта, контекстный ближний бой (`Shove`/`Kick`) и бинды приказов для контроллера в стиле RE5/RE6 (`LB + D-Pad`).
 - **Полноценный звук и лицевые анимации (`v4.2.0`):**
   - Нативные `soundlib.SoundContainer` + `soundlib.SoundMotionSequence` на теле и оружии (`arm0400`/`arm0007`/`arm0303`/`arm0300`): позиционные выстрелы, щелчки прицела/перезарядки, удары ножом/топором, шаги в такт движению и 3-слойная мимика лица с естественным морганием.
 - **Рабочие альт-костюмы, коллизия тел и фиксация на платформах/лестницах (`v4.2.0`):**
@@ -84,7 +96,7 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 ### Установка
 1. Установите **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) в корневую папку игры.
-2. Скачайте **`Grace_Partner_v4.2.0.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
+2. Скачайте **`Grace_Partner_v4.3.0.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
 
 ## Contributors & Credits / Авторы и благодарности
 - **Author / Автор:** **[haisuts](https://github.com/haisuts)** — project owner & contributor ([Contributors · haisuts/re9-coop-online](https://github.com/haisuts/re9-coop-online/graphs/contributors))
