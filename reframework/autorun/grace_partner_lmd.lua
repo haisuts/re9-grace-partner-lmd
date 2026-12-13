@@ -3,6 +3,18 @@
 
 local TAG = "[GracePartner] "
 local CFG_PATH = "grace_partner_lmd.json"
+local MOD_VERSION = "4.3.1"
+local CONFIG_VERSION = 2   -- bump when a default changes or a setting is replaced (see migrate_cfg)
+
+-- Two copies of the mod in autorun (e.g. an old file under another name) would spawn two partners fighting over
+-- the same state. REFramework runs every autorun script in one Lua state: the second copy steps aside.
+if _G.__grace_partner_lmd_loaded then
+    _G.__grace_partner_lmd_duplicates = (_G.__grace_partner_lmd_duplicates or 0) + 1
+    log.info(TAG .. "another copy of the mod is already running: this copy does nothing (remove the extra file)")
+    return
+end
+_G.__grace_partner_lmd_loaded = true
+local A = {} -- newer helpers & constants live here (the main chunk is near Lua's 200-locals limit)
 
 local cfg = {
     enabled = true,
@@ -44,15 +56,57 @@ local cfg = {
     gamepad_commands = true,   -- enable RE5/RE6-style controller command bindings
     gamepad_combo = 1,         -- 1 = LB + D-Pad, 2 = D-Pad (Hold), 3 = L3 + D-Pad, 4 = D-Pad Tap
     partner_ladders = true,    -- enable ladder climbing/descending traversal & animations
+    config_version = CONFIG_VERSION,
+    smart_warp = true,         -- catch-up / unstuck teleports only happen out of the camera's view
+    rescue_player = true,      -- partner goes for the enemy grabbing you (melee or two hits free you)
+    ammo_player = true,        -- "Reload Me" order: partner drops handgun ammo for you
+    ammo_cooldown = 60,        -- seconds between ammo drops
+    partner_ammo = 1,          -- 1 = Infinite, 2 = Limited (runs dry: knife only until you give more)
+    partner_ammo_max = 90,     -- partner's spare rounds in Limited mode
+    strong_hp = 4000,          -- enemies with at least this max HP get the "strong enemy" tactics
+    strong_tactics = true,     -- headshots on strong enemies, back off to you until they're staggered
+    ai_mirror = true,          -- raise the gun and cover your aim when you aim
+    wheel_slow = true,         -- slow time while the command wheel is open
+    wheel_invert_y = false,    -- flip the right stick's up / down on the command wheel
+    order_markers = true,      -- floor ring on the Hold / Go There / Guard spot
+    aggro_level = 3,           -- enemy attention on the partner: 0 Off, 1 Less, 2 Normal, 3 More, 4 Most
+    revive_hold = 1.2,         -- seconds to hold Interact next to a downed partner
+    revive_hp_pct = 50,        -- partner HP after being helped up (%)
+    self_revive = 0,           -- seconds until a downed partner gets up alone (0 = never)
+    footstep_sounds = true,    -- partner footsteps on the real floor surface (no more constant 'tsk')
+    heal_player = true,        -- partner can heal the player ("Heal Me" order: F9 / G+5 / LB+RB)
+    heal_auto = true,          -- partner heals the player on their own when HP drops low
+    heal_threshold = 35,       -- auto-heal when player HP is at or below this % of max
+    heal_amount = 40,          -- HP restored per heal, % of player's max HP
+    heal_cooldown = 45,        -- seconds between heals
 }
 
+-- One step per old version: what changed since then. The old file is copied first.
+function A.migrate_cfg(data, from_ver)
+    if from_ver < 2 then
+        -- v4.3.1: "Zombies target Partner" (on / off) became the Enemy attention level
+        if data.zombie_aggro == false then cfg.aggro_level = 0 end
+    end
+end
+
+A.cfg_needs_save = false
 local function load_cfg()
+    -- a first start has no file yet: json.load_file would log an error for it
+    local ok_g, found = pcall(fs.glob, CFG_PATH:gsub("%.", "\\.") .. "$")
+    if ok_g and type(found) == "table" and #found == 0 then return end
     local ok, data = pcall(json.load_file, CFG_PATH)
     if ok and type(data) == "table" then
         for k, v in pairs(data) do
-            if type(v) == type(cfg[k]) then cfg[k] = v end
+            if k ~= "config_version" and type(v) == type(cfg[k]) then cfg[k] = v end
+        end
+        local from_ver = tonumber(data.config_version) or 1
+        if from_ver < CONFIG_VERSION then
+            pcall(json.dump_file, string.format("grace_partner_lmd_before_config_v%d.json", from_ver), data)
+            A.migrate_cfg(data, from_ver)
+            A.cfg_needs_save = true
         end
     end
+    cfg.config_version = CONFIG_VERSION
 end
 
 local function save_cfg()
@@ -60,6 +114,7 @@ local function save_cfg()
 end
 
 load_cfg()
+if A.cfg_needs_save then save_cfg() end
 
 -------------------------------------------------------------------------------------------------
 -- Engine handles & types
@@ -99,7 +154,6 @@ local T_GO_REF = sdk.find_type_definition("via.GameObjectRef")
 
 local X = {
     snd_stop = T_SND and T_SND:get_method("stopTriggered(System.UInt32, via.GameObject, System.UInt32)"),
-    snd_mat  = T_SND and T_SND:get_method("triggerMaterial(System.UInt32, via.vec3, System.UInt32)"),
     t_csp    = sdk.typeof("via.character.CollisionShapePreset"),
     t_gc     = sdk.typeof("via.dynamics.GpuCloth"),
     t_agc    = sdk.typeof("app.ActorGpuCloth"),
@@ -120,7 +174,7 @@ local X = {
 do
     local t_gpb = sdk.find_type_definition("via.hid.GamePadButton")
     if t_gpb then
-        for _, name in ipairs({ "LUp", "LDown", "LLeft", "LRight", "LTrigTop", "RTrigTop", "LStickPush" }) do
+        for _, name in ipairs({ "LUp", "LDown", "LLeft", "LRight", "LTrigTop", "RTrigTop", "LStickPush", "RDown" }) do
             local fld = t_gpb:get_field(name)
             if fld then
                 local okv, v = pcall(fld.get_data, fld, nil)
@@ -268,7 +322,10 @@ local LMD_STAGES = { "Chap1_10", "Chap3_10", "Chap3_20", "Chap3_40", "Chap4_20",
 local TYPE_NAVSURF = sdk.typeof("via.navigation.NavigationSurface")
 
 local KEY_WHEEL = 0x47 -- G (hold to open Command Wheel + press 1/2/3/4)
-local KEY_HOTKEYS = { 0x74, 0x75, 0x76, 0x77, 0x31, 0x32, 0x33, 0x34 } -- F5..F8, 1..4
+local KEY_HOTKEYS = { 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38 } -- F5..F10, 1..8
+A.HEAL_RANGE = 2.6     -- metres: partner must be this close to hand over a heal
+A.HEAL_APPROACH = 12.0 -- metres: auto-heal walks over from up to this far
+A.SIG_RECOVERY = "recovery(System.Int32, app.HitPoint.RecoveryFactor)"
 
 local NULLABLE_V3 = ValueType.new(sdk.find_type_definition("System.Nullable`1<via.vec3>"))
 local NULLABLE_QUAT = ValueType.new(sdk.find_type_definition("System.Nullable`1<via.Quaternion>"))
@@ -279,8 +336,37 @@ local function now()
     return sdk.call_native_func(app, T_APP, "get_UpTimeSecond")
 end
 
+-- Crash breadcrumbs: the last 200 events + a status line every 10 s in reframework/data/grace_partner_crumbs.txt
+-- (written at most once a second, only when something changed). The previous session's file is kept as
+-- grace_partner_crumbs_prev.txt, so after a crash it holds what the mod did last.
+A.CRUMBS_FILE = "grace_partner_crumbs.txt"
+A.CRUMBS_PREV = "grace_partner_crumbs_prev.txt"
+A.crumbs = { lines = {}, dirty = false, write_at = 0, status_at = 0 }
+do
+    local okr, prev = pcall(fs.read, A.CRUMBS_FILE)
+    if okr and type(prev) == "string" and #prev > 0 then pcall(fs.write, A.CRUMBS_PREV, prev) end
+end
+local function crumb(msg)
+    local okd, stamp = pcall(os.date, "%H:%M:%S")
+    local line = string.format("[%s %.1f] %s", okd and stamp or "?", now(), tostring(msg))
+    local l = A.crumbs.lines
+    l[#l + 1] = line
+    if #l > 200 then table.remove(l, 1) end
+    A.crumbs.dirty = true
+end
+function A.flush_crumbs(t_now)
+    if not A.crumbs.dirty or t_now < A.crumbs.write_at then return end
+    A.crumbs.dirty = false
+    A.crumbs.write_at = t_now + 1.0
+    pcall(fs.write, A.CRUMBS_FILE, string.format("AI Partner v%s (config v%d)\n", MOD_VERSION, CONFIG_VERSION)
+        .. table.concat(A.crumbs.lines, "\n") .. "\n")
+end
+crumb("script loaded")
+
 local function log_msg(fmt, ...)
-    log.info(TAG .. string.format(fmt, ...))
+    local msg = string.format(fmt, ...)
+    log.info(TAG .. msg)
+    crumb(msg)
 end
 
 local function elements(arr)
@@ -572,10 +658,15 @@ local function update_player_state()
     player.in_cutscene = detect_cutscene()
     player.in_menu_pause = detect_menu_pause()
     local okcm, cmn = pcall(pc.call, pc, "get_Common")
-    local okc, cr = okcm and cmn and pcall(cmn.call, cmn, "get_IsCrouch") or false, false
-    player.crouched = okc and cr == true
-    local okh, hd = okcm and cmn and pcall(cmn.call, cmn, "get_IsHolding") or false, false
-    player.aiming = okh and hd == true
+    -- (v4.3.1) Before, "a and b and pcall(...) or false, false" took the second value from the trailing "false",
+    -- so crouched / aiming were always false (no line-of-fire dodge, stealth ignored crouching).
+    local function common_flag(getter)
+        if not okcm or cmn == nil then return false end
+        local ok, v = pcall(cmn.call, cmn, getter)
+        return ok and v == true
+    end
+    player.crouched = common_flag("get_IsCrouch")
+    player.aiming = common_flag("get_IsHolding") or common_flag("get_IsShooting")
     local tr = go:call("get_Transform")
     player.pos = tr and tr:call("get_Position")
     player.rot = tr and tr:call("get_Rotation")
@@ -684,6 +775,31 @@ local grace = {
     face_blink_at = 0,
     face_blink_end = 0,
     last_step_idx = -1,
+    step_dist = 0,
+    heal_ready_at = 0,
+    heal_pending_until = 0,
+    heal_auto_check = 0,
+    heals_given = 0,
+    ammo_ready_at = 0,
+    ammo_pending_until = 0,
+    ammo_drop_req = false,
+    ammo_given = 0,
+    ammo_reserve = 0,
+    ammo_empty_said = false,
+    rescues = 0,
+    warps = 0,
+    separated_since = 0,
+    last_target_addr = 0,
+    last_target_until = 0,
+    nolos_since = 0,
+    peek_spot = nil,
+    peek_until = 0,
+    hold_kind = "hold",
+    revive_t = 0,
+    down_since = 0,
+    time_scale = 1.0,
+    wheel_pick = 0,
+    wheel_was_open = false,
     showing_melee = false,
     visible = true,
     muzzle = nil,
@@ -710,6 +826,7 @@ local grace = {
     enemies_scan_at = 0,
     enemy_kinds = {},
     enemy_kinds_n = 0,
+    enemy_max_hp = {},
     steer_vec = nil,
     steer_at = 0,
     aggro_at = 0,
@@ -830,6 +947,8 @@ local function destroy_grace()
     grace.weapon_sc = nil
     grace.melee_sc = nil
     grace.last_step_idx = -1
+    grace.step_dist = 0
+    grace.heal_pending_until = 0
     grace.mot_ready = false
     grace.mot_wait = 0
     grace.mot_paused = false
@@ -861,6 +980,7 @@ local function destroy_grace()
     grace.enemies_cache = {}
     grace.enemies_scan_at = 0
     grace.enemy_kinds = {}
+    grace.enemy_max_hp = {}
     grace.enemy_kinds_n = 0
     grace.steer_vec = nil
     grace.steer_at = 0
@@ -1728,6 +1848,8 @@ local function spawn_step()
     grace.strand_reset = 3
     grace.last_tick = now()
     grace.state = "ready"
+    grace.ammo_reserve = cfg.partner_ammo_max
+    grace.ammo_empty_said = false
     log_msg("%s spawned (%d parts, motion=%s) in %s (LMD=%s)",
         grace.profile.label, #grace.parts, tostring(grace.mot ~= nil), player.chapter, tostring(player.is_lmd))
 end
@@ -1800,10 +1922,9 @@ local function trigger_body_sound(id, allow_voice)
     end
     local sc = grace.sc or player.sc
     if sc == nil then return end
-    if not allow_voice and X.snd_mat and grace.pos then
-        local ok_m = pcall(X.snd_mat.call, X.snd_mat, sc, id, grace.pos, 0)
-        if ok_m then return end
-    end
+    -- Started with the partner's own root as the source object, the way the game starts the player's: the container
+    -- finds the foot joint on the partner's skeleton and picks the floor material itself. (Before v4.3.1 footsteps went
+    -- through triggerMaterial(id, pos, 0) first: material 0 is "no surface", heard as a constant thin 'tsk'.)
     if M_SND_FULL then
         pcall(M_SND_FULL.call, M_SND_FULL, sc, id, grace.root, nil, 0xFFFFFFFF, false, 0, 1, nil, nil, nil, nil)
     elseif M_SND_AT and grace.pos then
@@ -1811,7 +1932,20 @@ local function trigger_body_sound(id, allow_voice)
     end
 end
 
+function A.trigger_footstep(id)
+    if not cfg.footstep_sounds or not grace.visible then return end
+    trigger_body_sound(id, false)
+end
+
 local PARTNER_LINES = {
+    heal      = { "Here, patch yourself up!", "Hold still, this will help.", "Take this, you're hurt!" },
+    heal_fine = { "You look fine to me!", "Save it, you're okay." },
+    ammo      = { "Here, ammo!", "Catch, you'll need these.", "Rounds on the floor, grab them!" },
+    no_ammo   = { "I'm out of ammo!", "No more rounds, knife only!" },
+    rescue    = { "Hang on!", "Get off them!" },
+    ["goto"]  = { "Moving there!", "On my way to that spot!" },
+    guard     = { "I'll guard this area.", "Watching this spot!" },
+    revived   = { "Thanks, I owe you one.", "I'm okay, let's go." },
     follow    = { "Right behind you!", "Sure, on my way!", "Got it, staying close!" },
     hold      = { "Got it, holding here!", "Sure, I'll cover this spot!", "Staying put!" },
     attack    = { "On it! Taking them down!", "Sure! Focusing targets!", "Leaving none standing!" },
@@ -1943,7 +2077,7 @@ local function has_line_of_sight(from_pt, target_pt, enemy_addr)
     return false
 end
 
-local function analyze_enemy_aim(ego, epos, kind, eye_from)
+local function analyze_enemy_aim(ego, epos, kind, eye_from, prefer_head)
     local addr = ego:get_address()
     local js = get_enemy_joints(ego)
     local cp = js.chest and js.chest:call("get_Position")
@@ -1952,7 +2086,7 @@ local function analyze_enemy_aim(ego, epos, kind, eye_from)
     local low_kind = (kind == "cp_C750" or kind == "cp_B050")
     local down = (not low_kind) and cp ~= nil and (cp.y - epos.y) < 0.72
     local fallback = Vector3f.new(epos.x, epos.y + (low_kind and 0.45 or (down and 0.35 or 1.25)), epos.z)
-    local order = (cfg.ai_personality == 2) and { hp, cp, gp, fallback } or { cp, hp, gp, fallback }
+    local order = (cfg.ai_personality == 2 or prefer_head) and { hp, cp, gp, fallback } or { cp, hp, gp, fallback }
     if eye_from == nil then
         for _, pt in ipairs(order) do
             if pt then return pt, down, true end
@@ -1965,6 +2099,59 @@ local function analyze_enemy_aim(ego, epos, kind, eye_from)
         end
     end
     return cp or hp or gp or fallback, down, false
+end
+
+-------------------------------------------------------------------------------------------------
+-- The player grabbed: the game's grapple controller starts every grab with the list of GameObjects in it
+-- (GrappleFsmController.requestGrapple / startGrapple). A grab that includes the player is kept here; the enemy in
+-- it becomes the partner's first target, and a melee hit or two shots on it end the grab (forceEndGrapple, run
+-- inside the game's GUI update like the other game-state changes).
+-------------------------------------------------------------------------------------------------
+A.player_grab = nil -- { ctl, enemies = { [GameObject address] = true }, since, hits, end_req }
+do
+    local t_grapple = sdk.find_type_definition("app.GrappleFsmController")
+    if t_grapple then
+        local function grapple_hook(args)
+            if player.go_addr == 0 then return end
+            local ok, list = pcall(function() return sdk.to_managed_object(args[3]):get_elements() end)
+            if not ok or list == nil then return end
+            local mine, others = false, {}
+            for _, g in ipairs(list) do
+                local a = g:get_address()
+                if a == player.go_addr then mine = true else others[a] = true end
+            end
+            if mine then
+                A.player_grab = { ctl = sdk.to_managed_object(args[2]), enemies = others, since = now(), hits = 0, end_req = false }
+                crumb("player grabbed")
+            end
+        end
+        for _, m in ipairs(t_grapple:get_methods()) do
+            local n = m:get_name()
+            if n == "requestGrapple" or n == "startGrapple" then pcall(sdk.hook, m, grapple_hook, nil) end
+        end
+    end
+end
+
+function A.update_player_grab(t_now)
+    local g = A.player_grab
+    if g == nil then return end
+    if t_now - g.since > 0.4 then
+        local ok, playing = pcall(g.ctl.call, g.ctl, "get_IsPlaying")
+        if not ok or playing ~= true or t_now - g.since > 20 then A.player_grab = nil end
+    end
+end
+
+-- inside the GUI update: a melee hit or two shots on the grabber free the player
+function A.note_hit_on_grabber(addr, is_melee)
+    local g = A.player_grab
+    if g == nil or not cfg.rescue_player or not g.enemies[addr] or g.end_req then return end
+    g.hits = g.hits + (is_melee and 2 or 1)
+    if g.hits >= 2 then
+        g.end_req = true
+        pcall(g.ctl.call, g.ctl, "forceEndGrapple(System.Boolean)", false)
+        grace.rescues = grace.rescues + 1
+        crumb("partner freed the player from a grab")
+    end
 end
 
 local function collect_nearby_enemies(t_now, force_scan)
@@ -2020,6 +2207,7 @@ local function collect_nearby_enemies(t_now, force_scan)
                         kind = ok_k and ks or "enemy"
                         if grace.enemy_kinds_n > 128 then
                             grace.enemy_kinds = {}
+                            grace.enemy_max_hp = {}
                             grace.enemy_kinds_n = 0
                         end
                         grace.enemy_kinds[addr] = kind
@@ -2044,7 +2232,20 @@ local function collect_nearby_enemies(t_now, force_scan)
                     local dg_len = math.sqrt(d2)
                     local score = math.min(dg_len, dp * 0.85)
                     if dp < 1.8 then score = 0.0 end
+                    -- the current target keeps a bonus for a moment: no flicking between two similar enemies
+                    if addr == grace.last_target_addr and t_now < grace.last_target_until then score = score * 0.7 - 0.8 end
                     if grace.focus_addr == addr then score = -10.0 end
+                    local grabbing = cfg.rescue_player and A.player_grab ~= nil and A.player_grab.enemies[addr] == true
+                    if grabbing then
+                        score = -20.0
+                        alerted = true
+                    end
+                    local max_hp = grace.enemy_max_hp[addr]
+                    if max_hp == nil then
+                        local okm, mh = pcall(hp.call, hp, "get_CurrentMaximumHitPoint")
+                        max_hp = (okm and type(mh) == "number") and mh or cur
+                        grace.enemy_max_hp[addr] = max_hp
+                    end
                     found[#found + 1] = {
                         ctx = ctx,
                         go = ego,
@@ -2063,6 +2264,8 @@ local function collect_nearby_enemies(t_now, force_scan)
                         staggered = staggered,
                         alerted = alerted,
                         score = score,
+                        grabbing = grabbing,
+                        strong = cfg.strong_tactics and max_hp >= cfg.strong_hp,
                     }
                 end
             end
@@ -2073,7 +2276,7 @@ local function collect_nearby_enemies(t_now, force_scan)
     -- Compute bone positions & raycast LOS ONLY for top 3 closest threats (massive FPS gain)
     for idx = 1, math.min(#found, 3) do
         local e = found[idx]
-        local aim_pos, is_down, has_los = analyze_enemy_aim(e.go, e.pos, e.kind, eye_from)
+        local aim_pos, is_down, has_los = analyze_enemy_aim(e.go, e.pos, e.kind, eye_from, e.strong)
         e.aim_pos = aim_pos
         e.down = is_down
         e.has_los = has_los
@@ -2108,6 +2311,15 @@ local function collect_nearby_enemies(t_now, force_scan)
 end
 
 local function find_shoot_target(enemies, t_now)
+    if cfg.partner_ammo == 2 and grace.ammo_reserve <= 0 then
+        if not grace.ammo_empty_said then
+            grace.ammo_empty_said = true
+            speak_partner_line("no_ammo", t_now, true)
+        end
+        return nil
+    end
+    local first = enemies[1]
+    if first and first.grabbing and first.has_los then return first end
     if grace.order_fire == 2 then return nil end
     local survivor = (cfg.ai_personality == 2)
     for _, e in ipairs(enemies) do
@@ -2152,6 +2364,7 @@ local function flush_pending_damage()
         if ok_alive and alive then
             local ok_cur, cur = pcall(item.hp.call, item.hp, "get_CurrentHitPoint")
             if ok_cur and type(cur) == "number" and cur > 0 then
+                A.note_hit_on_grabber(item.addr, item.melee)
                 local lethal = cur <= item.dmg
                 pcall(M_ADD_HP.call, M_ADD_HP, item.hp, item.dmg, false, lethal)
                 local ok_dead, is_dead = pcall(item.ctx.call, item.ctx, "get_IsDead")
@@ -2183,6 +2396,7 @@ local function shoot_enemy(target, t_now)
     grace.recoil = 1.0
     grace.shots_fired = grace.shots_fired + 1
     grace.shots_in_clip = grace.shots_in_clip + 1
+    if cfg.partner_ammo == 2 then grace.ammo_reserve = math.max(0, grace.ammo_reserve - 1) end
     if target.td_addr ~= 0 then grace.recent_aggro[target.td_addr] = t_now + 8.0 end
 
     set_active_weapon_visual(false)
@@ -2248,6 +2462,7 @@ local function execute_melee_attack(target, use_finisher, t_now)
         addr = target.addr,
         dmg = dmg,
         rhp = rhp,
+        melee = true,
     }
     grace.melee_hits = grace.melee_hits + 1
     if target.td_addr ~= 0 then grace.recent_aggro[target.td_addr] = t_now + 8.0 end
@@ -2283,8 +2498,12 @@ end
 -- Redirect nearby enemy ThinkDriver targets toward partner without fragile vtable hooks
 local active_aggro_enemies = {}
 
+-- Enemy attention: { radius around the partner, how much nearer than the player she must be }
+A.AGGRO_LEVELS = { { 3.5, 0.8 }, { 5.0, 1.0 }, { 6.5, 1.15 }, { 9.0, 1.6 } }
+A.AGGRO_LABELS = { "Off", "Less", "Normal", "More", "Most" }
+
 local function redirect_think_target(td, t_now)
-    if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" or grace.dead or not grace.visible then return end
+    if not cfg.enabled or cfg.aggro_level <= 0 or grace.state ~= "ready" or grace.dead or not grace.visible then return end
     if grace.root == nil or grace.pos == nil or player.pos == nil or td == nil then return end
     local epos = td:call("get_Position")
     if epos == nil then return end
@@ -2293,7 +2512,8 @@ local function redirect_think_target(td, t_now)
     local dp = (epos - player.pos):length()
     local exp = grace.recent_aggro[td:get_address()]
     local provoked = exp ~= nil and t_now < exp
-    if provoked or (dg < 6.5 and dg < dp * 1.15) then
+    local lv = A.AGGRO_LEVELS[math.max(1, math.min(4, cfg.aggro_level))]
+    if provoked or (dg < lv[1] and dg < dp * lv[2]) then
         local tb = td:call("get_TargetBlackboardUnit")
         if tb then
             local mt = tb:call("get_MainTarget")
@@ -2305,7 +2525,7 @@ local function redirect_think_target(td, t_now)
 end
 
 local function refresh_enemy_aggro(t_now)
-    if not cfg.enabled or not cfg.zombie_aggro or grace.state ~= "ready" or grace.dead then return end
+    if not cfg.enabled or cfg.aggro_level <= 0 or grace.state ~= "ready" or grace.dead then return end
     if (t_now - grace.aggro_at) < 0.25 then return end
     grace.aggro_at = t_now
     for _, td in ipairs(active_aggro_enemies) do
@@ -2341,6 +2561,9 @@ local function apply_grace_damage(amount, t_now)
         grace.running = false
         grace.target_id = "DOWN (0 HP)"
         grace.target_hp = 0
+        grace.down_since = t_now
+        grace.revive_t = 0
+        crumb("partner down")
         set_active_weapon_visual(false)
         set_layer0_motion(BT_DAMAGE, BANK_DAMAGE, MOT_DMG_BLOW_START, 0, 4.0, 1.2)
         return true
@@ -2465,10 +2688,14 @@ local function update_grab_and_melee(enemies, t_now, dt)
 
     -- Priority 1: Partner melee / stagger finisher against close, staggered, or Survivor-downed enemies (only in direct LOS!)
     local closest = enemies[1]
+    if cfg.combat_enabled and cfg.melee_enabled and closest.grabbing and closest.dist < 2.1 and t_now >= grace.melee_cooldown_until then
+        return execute_melee_attack(closest, true, t_now)
+    end
     if cfg.combat_enabled and cfg.melee_enabled and grace.order_fire ~= 2 and closest.alerted and closest.has_los and t_now >= grace.melee_cooldown_until then
         if (closest.staggered or (cfg.ai_personality == 2 and closest.down)) and closest.dist < 2.35 then
             return execute_melee_attack(closest, true, t_now)
-        elseif closest.dist < 1.85 and (t_now >= grace.grab_cooldown_until or closest.dist < 1.45) then
+        elseif closest.dist < 1.85 and not (closest.strong and not closest.down)
+                and (t_now >= grace.grab_cooldown_until or closest.dist < 1.45) then
             return execute_melee_attack(closest, false, t_now)
         end
     end
@@ -2800,10 +3027,29 @@ local function pick_goal_point(enemies, t_now)
     local r_pl = player.rot * Vector3f.new(1, 0, 0)
     local dist_to_pl = (grace.pos - player.pos):length()
 
-    -- Order 2: Hold Position
+    -- Player grabbed: get to the enemy holding them (melee range) whatever the order
+    local grabber = enemies[1]
+    if grabber and grabber.grabbing and cfg.combat_enabled then
+        local gx, gz = grabber.pos.x - grace.pos.x, grabber.pos.z - grace.pos.z
+        local gd = math.max(0.1, math.sqrt(gx * gx + gz * gz))
+        if gd > 1.5 then
+            return Vector3f.new(grabber.pos.x - gx / gd * 1.2, grabber.pos.y, grabber.pos.z - gz / gd * 1.2), true, "rescuing you"
+        end
+    end
+
+    -- Heal / ammo pending: walk up to the player (beats every order, Hold Position included)
+    if (t_now < grace.heal_pending_until or t_now < grace.ammo_pending_until) and dist_to_pl > A.HEAL_RANGE * 0.6 then
+        local to = grace.pos - player.pos
+        local to_xz = math.max(0.1, math.sqrt(to.x * to.x + to.z * to.z))
+        local spot = Vector3f.new(player.pos.x + to.x / to_xz * 1.1, player.pos.y, player.pos.z + to.z / to_xz * 1.1)
+        return clamp_walkable_from_player(spot), dist_to_pl > 3.5
+    end
+
+    -- Order 2: Hold Position / Go There (stay on the spot) / Guard Area (free within 4 m of it)
     if grace.order_move == 2 and grace.hold_pos then
         local dh = (grace.hold_pos - grace.pos):length()
-        if dh > 1.4 then return grace.hold_pos, dh > 5.0 end
+        local slack = (grace.hold_kind == "guard") and 4.0 or 1.4
+        if dh > slack then return grace.hold_pos, dh > 5.0 end
     end
 
     if grace.order_move ~= 2 and dist_to_pl > cfg.leash_radius then
@@ -2830,6 +3076,39 @@ local function pick_goal_point(enemies, t_now)
         local to_e_x, to_e_z = ex - grace.pos.x, ez - grace.pos.z
         local d = math.max(0.1, math.sqrt(to_e_x * to_e_x + to_e_z * to_e_z))
         local nx, nz = to_e_x / d, to_e_z / d
+
+        -- Strong enemy up close and not staggered: fall back to the player's far side and keep shooting
+        if closest.strong and not closest.staggered and not closest.down and d < 5.5 and grace.order_move ~= 2 then
+            local px, pz = player.pos.x - ex, player.pos.z - ez
+            local pl = math.max(0.1, math.sqrt(px * px + pz * pz))
+            local back = Vector3f.new(player.pos.x + px / pl * 2.0, player.pos.y, player.pos.z + pz / pl * 2.0)
+            return clamp_walkable_from_player(back), true, "backing off (strong enemy)"
+        end
+
+        -- Target hidden by a door frame or shelf: a short side step that clears the shot
+        if not closest.has_los and d < 10.0 and grace.order_move ~= 2 then
+            if grace.nolos_since == 0 then grace.nolos_since = t_now end
+            if grace.peek_spot and t_now < grace.peek_until then
+                return grace.peek_spot, false, "side step for a clear shot"
+            end
+            if t_now - grace.nolos_since > 0.8 then
+                grace.nolos_since = t_now
+                local tgt = closest.aim_pos or Vector3f.new(ex, closest.pos.y + 1.25, ez)
+                for _, side in ipairs({ 1.3, -1.3, 2.4, -2.4 }) do
+                    local sx, sz = -nz * side, nx * side
+                    local len = math.abs(side)
+                    if not is_step_blocked(grace.pos.x, grace.pos.y, grace.pos.z, sx / len, sz / len, len) then
+                        local spot = Vector3f.new(grace.pos.x + sx, grace.pos.y, grace.pos.z + sz)
+                        if has_line_of_sight(Vector3f.new(spot.x, spot.y + 1.38, spot.z), tgt, closest.addr) then
+                            grace.peek_spot, grace.peek_until = spot, t_now + 1.6
+                            return spot, false, "side step for a clear shot"
+                        end
+                    end
+                end
+            end
+        else
+            grace.nolos_since, grace.peek_spot = 0, nil
+        end
 
         local goal
         if cfg.melee_enabled and grace.order_fire ~= 2 and closest.has_los
@@ -2910,6 +3189,7 @@ local function set_order_move(mode, t_now)
         speak_partner_line("follow", t_now, true)
     elseif mode == 2 then
         grace.focus_addr = 0
+        grace.hold_kind = "hold"
         grace.hold_pos = grace.pos and Vector3f.new(grace.pos.x, grace.pos.y, grace.pos.z) or (player.pos and Vector3f.new(player.pos.x, player.pos.y, player.pos.z))
         show_toast("Partner Order: Hold Position", t_now)
         speak_partner_line("hold", t_now, true)
@@ -2930,6 +3210,286 @@ local function toggle_hold_fire(t_now)
     speak_partner_line(grace.order_fire == 2 and "hold_fire" or "free_fire", t_now, true)
 end
 
+function A.player_hit_point()
+    local pc = player.pc
+    if pc == nil then return nil end
+    local ok, hp = pcall(pc.call, pc, "get_HitPoint")
+    if not ok or hp == nil then return nil end
+    local ok_c, cur = pcall(hp.call, hp, "get_CurrentHitPoint")
+    local ok_m, max = pcall(hp.call, hp, "get_CurrentMaximumHitPoint")
+    if not ok_c or not ok_m or type(cur) ~= "number" or type(max) ~= "number" or max <= 0 then return nil end
+    return hp, cur, max
+end
+
+function A.partner_can_heal()
+    return grace.state == "ready" and grace.pos ~= nil and player.pos ~= nil and not grace.dead
+        and grace.grab_state == "none" and not grace.climbing_ladder
+end
+
+-- Hands the player a heal now (partner within A.HEAL_RANGE). Returns true if HP went up.
+function A.give_heal(t_now)
+    local hp, cur, max = A.player_hit_point()
+    if hp == nil or cur <= 0 or cur >= max then return false end
+    local amount = math.min(max - cur, math.max(1, math.floor(max * cfg.heal_amount / 100)))
+    local ok = pcall(hp.call, hp, A.SIG_RECOVERY, amount, nil)
+    if not ok then
+        show_toast("Partner: heal failed", t_now)
+        return false
+    end
+    grace.heal_ready_at = t_now + cfg.heal_cooldown
+    grace.heal_pending_until = 0
+    grace.heals_given = grace.heals_given + 1
+    show_toast(string.format("%s healed you (+%d HP)", grace.profile.label, amount), t_now)
+    speak_partner_line("heal", t_now, true)
+    return true
+end
+
+-- "Heal Me" order (manual) or the auto check (manual = false: quiet when nothing to do).
+function A.request_heal(t_now, manual)
+    if not cfg.heal_player then
+        if manual then show_toast("Partner healing is turned off", t_now) end
+        return
+    end
+    if not A.partner_can_heal() then
+        if manual then show_toast("Partner can't heal right now", t_now) end
+        return
+    end
+    local hp, cur, max = A.player_hit_point()
+    if hp == nil or cur <= 0 then return end
+    if cur >= max then
+        if manual then speak_partner_line("heal_fine", t_now, true) end
+        return
+    end
+    if t_now < grace.heal_ready_at then
+        if manual then show_toast(string.format("Heal ready in %d s", math.ceil(grace.heal_ready_at - t_now)), t_now) end
+        return
+    end
+    local d = (grace.pos - player.pos):length()
+    if d <= A.HEAL_RANGE then
+        A.give_heal(t_now)
+    elseif manual or d <= A.HEAL_APPROACH then
+        grace.heal_pending_until = t_now + 10.0
+        if manual then show_toast(grace.profile.label .. " is coming to heal you", t_now) end
+    end
+end
+
+-- "Reload Me": ammo for the gun in the player's hands dropped in front of them. Item creation must run inside the
+-- game's GUI update (app.GuiAutoSaveFlowController.update), so the request is queued for gui_lifecycle_tick.
+-- A.AMMO_ITEM is only the fallback (Grace's handgun ammo): every character's guns take their own ammo (Leon's
+-- handgun it10_00_006 takes it40_00_000, tested in Chap3_10).
+A.AMMO_ITEM, A.AMMO_COUNT = "it40_02_000", 15
+
+-- The ammo item and drop size for the equipped gun: PlayerEquipment maps weapon panels to (ItemID, WeaponID);
+-- the item's catalog entry lists the ammo it reloads with. A gun without ammo (knife, empty hands) falls back to
+-- the first handgun-class ammo (it40_0x) among the player's guns.
+function A.player_ammo_item()
+    local go = player.go
+    local eq = go and go:call("getComponent(System.Type)", sdk.typeof("app.PlayerEquipment"))
+    if eq == nil then return A.AMMO_ITEM, A.AMMO_COUNT end
+    local ok_w, wid = pcall(function() return eq:call("get_EquipWeaponID"):call("ToString") end)
+    local map = eq:get_field("_AddWeaponKeyItemID")
+    local cat = sdk.get_managed_singleton("app.ItemManager")
+    cat = cat and cat:get_field("_ItemCatalog")
+    if map == nil or cat == nil then return A.AMMO_ITEM, A.AMMO_COUNT end
+    local equipped, fallback
+    for _, e in ipairs(elements(map:get_field("_entries"))) do
+        local v = e:get_field("value")
+        local item = v and v:get_field("Item1")
+        local w = v and v:get_field("Item2")
+        local det = item and cat:call("getValue", item, nil)
+        local rel = det and det:get_field("_ReloadableItems")
+        if rel then
+            for _, r in ipairs(elements(rel:get_field("_entries"))) do
+                for _, info in ipairs(elements(r:get_field("value"))) do
+                    local ammo = info:call("get_ItemID"):call("ToString")
+                    local cap = info:call("get_Capacity") or 9
+                    local count = cap <= 20 and math.min(A.AMMO_COUNT, cap * 2) or math.floor(cap / 4)
+                    if ok_w and w and w:call("ToString") == wid then equipped = equipped or { ammo, count } end
+                    if fallback == nil and ammo:sub(1, 6) == "it40_0" then fallback = { ammo, count } end
+                end
+            end
+        end
+    end
+    local pick = equipped or fallback
+    if pick then return pick[1], pick[2] end
+    return A.AMMO_ITEM, A.AMMO_COUNT
+end
+A.SIG_GEN_ITEM = "requestGenerateItem(app.ItemAmountData, via.Position, via.Quaternion, app.ItemGenerateRequestType, System.Action`1<app.ItemContext>, System.Action`1<app.ItemCore>)"
+
+-- a fresh stock to fill in (app.ItemAmountData can't be created from Lua): a copy of one in the inventories
+function A.item_stock_copy()
+    local m = sdk.get_managed_singleton("app.InventoryManager")
+    local invs = m and m:get_field("_Inventories")
+    local entries = invs and invs:get_field("_entries")
+    for _, e in ipairs(elements(entries)) do
+        local v = e:get_field("value")
+        if v then
+            for _, st in ipairs(elements(v:call("getPanelStates"))) do
+                local a = st:call("deployAmountData")
+                if a and a:get_type_definition():get_full_name() == "app.ItemStockData" then return a end
+            end
+        end
+    end
+    return nil
+end
+
+function A.drop_ammo_for_player()
+    if player.pos == nil or player.rot == nil then return false end
+    local a = A.item_stock_copy()
+    local ok_i, ammo_item, ammo_count = pcall(A.player_ammo_item)
+    if not ok_i or type(ammo_item) ~= "string" then ammo_item, ammo_count = A.AMMO_ITEM, A.AMMO_COUNT end
+    local f_id = sdk.find_type_definition("app.ItemID"):get_field(ammo_item)
+    local f_req = sdk.find_type_definition("app.ItemGenerateRequestType"):get_field("ReliefCh")
+    local im = sdk.get_managed_singleton("app.ItemManager")
+    if a == nil or f_id == nil or f_req == nil or im == nil then return false end
+    a:call("set_ItemID", f_id:get_data(nil))
+    a:set_field("_Stock", ammo_count)
+    A.last_drop_count = ammo_count
+    crumb("ammo drop " .. ammo_item .. " x" .. tostring(ammo_count))
+    local fwd = player.rot * Vector3f.new(0, 0, 1)
+    local pos = ValueType.new(sdk.find_type_definition("via.Position"))
+    pos:set_field("x", player.pos.x + fwd.x * 0.9)
+    pos:set_field("y", player.pos.y + 0.1)
+    pos:set_field("z", player.pos.z + fwd.z * 0.9)
+    return pcall(im.call, im, A.SIG_GEN_ITEM, a, pos, Quaternion.new(1, 0, 0, 0), f_req:get_data(nil), nil, nil) == true
+end
+
+function A.request_ammo(t_now, manual)
+    if not cfg.ammo_player then
+        if manual then show_toast("Partner ammo drops are turned off", t_now) end
+        return
+    end
+    if not A.partner_can_heal() then
+        if manual then show_toast("Partner can't do that right now", t_now) end
+        return
+    end
+    if t_now < grace.ammo_ready_at then
+        if manual then show_toast(string.format("Ammo ready in %d s", math.ceil(grace.ammo_ready_at - t_now)), t_now) end
+        return
+    end
+    if (grace.pos - player.pos):length() <= A.HEAL_RANGE then
+        grace.ammo_drop_req = true
+    else
+        grace.ammo_pending_until = t_now + 10.0
+        if manual then show_toast(grace.profile.label .. " is bringing you ammo", t_now) end
+    end
+end
+
+function A.update_ammo_assist(t_now)
+    if grace.ammo_pending_until > 0 then
+        if t_now >= grace.ammo_pending_until then
+            grace.ammo_pending_until = 0
+            show_toast(grace.profile.label .. " couldn't reach you with ammo", t_now)
+        elseif A.partner_can_heal() and (grace.pos - player.pos):length() <= A.HEAL_RANGE then
+            grace.ammo_pending_until = 0
+            grace.ammo_drop_req = true
+        end
+    end
+end
+
+-- runs inside the GUI update
+function A.process_ammo_drop()
+    if not grace.ammo_drop_req then return end
+    grace.ammo_drop_req = false
+    local t_now = now()
+    if A.drop_ammo_for_player() then
+        grace.ammo_ready_at = t_now + cfg.ammo_cooldown
+        grace.ammo_given = grace.ammo_given + 1
+        show_toast(string.format("%s dropped ammo for you (x%d)", grace.profile.label, A.last_drop_count or A.AMMO_COUNT), t_now)
+        speak_partner_line("ammo", t_now, true)
+    else
+        show_toast("Partner: ammo drop failed", t_now)
+    end
+end
+
+function A.give_partner_ammo(t_now)
+    grace.ammo_reserve = cfg.partner_ammo_max
+    grace.ammo_empty_said = false
+    show_toast(grace.profile.label .. ": spare rounds refilled", t_now)
+end
+
+-- where the player's camera points: the first wall / floor hit within 30 m (Go There spot)
+function A.camera_aim_spot()
+    if player.cam_pos == nil or player.cam_dir == nil then return nil end
+    local far = player.cam_pos + player.cam_dir * 30.0
+    local hit = cast_ray(player.cam_pos, far, true)
+    local pt = hit or (player.cam_pos + player.cam_dir * 12.0)
+    -- back off the wall/floor it hit by 0.7 m on the ground plane (looking down, the ray itself barely moves away)
+    local hx, hz = player.cam_dir.x, player.cam_dir.z
+    local hl = math.sqrt(hx * hx + hz * hz)
+    if hl > 0.05 then pt = Vector3f.new(pt.x - hx / hl * 0.7, pt.y, pt.z - hz / hl * 0.7) end
+    local gy = snap_ground_near_player(pt.x, pt.z, math.min(pt.y, player.pos.y + 1.0))
+    return Vector3f.new(pt.x, gy, pt.z)
+end
+
+function A.order_go_there(t_now)
+    local spot = A.camera_aim_spot()
+    if spot == nil then return end
+    grace.order_move, grace.hold_kind, grace.focus_addr = 2, "goto", 0
+    grace.hold_pos = spot
+    show_toast("Partner Order: Go There", t_now)
+    speak_partner_line("goto", t_now, true)
+end
+
+function A.order_guard(t_now)
+    if player.pos == nil then return end
+    grace.order_move, grace.hold_kind, grace.focus_addr = 2, "guard", 0
+    grace.hold_pos = Vector3f.new(player.pos.x, player.pos.y, player.pos.z)
+    show_toast("Partner Order: Guard This Area", t_now)
+    speak_partner_line("guard", t_now, true)
+end
+
+-- Time scale for the command wheel (via.Application GlobalSpeed); always put back to what it was
+A.T_APP_SPEED = sdk.find_type_definition("via.Application")
+A.saved_speed = nil
+function A.set_wheel_slow(on)
+    local app = sdk.get_native_singleton("via.Application")
+    if app == nil or A.T_APP_SPEED == nil then return end
+    if on and A.saved_speed == nil then
+        local ok, cur = pcall(sdk.call_native_func, app, A.T_APP_SPEED, "get_GlobalSpeed")
+        if not ok or type(cur) ~= "number" or cur <= 0.05 then return end
+        A.saved_speed = cur
+        pcall(sdk.call_native_func, app, A.T_APP_SPEED, "set_GlobalSpeed", cur * 0.3)
+        grace.time_scale = 0.3
+    elseif not on and A.saved_speed ~= nil then
+        pcall(sdk.call_native_func, app, A.T_APP_SPEED, "set_GlobalSpeed", A.saved_speed)
+        A.saved_speed = nil
+        grace.time_scale = 1.0
+    end
+end
+re.on_script_reset(function() A.set_wheel_slow(false) end)
+
+-- The 8 wheel orders, clockwise from the top (right stick direction / keys 1-8)
+A.WHEEL_ORDERS = {
+    { key = "follow", lbl = "Follow" },       -- up
+    { key = "goto",   lbl = "Go There" },     -- up-right
+    { key = "attack", lbl = "Attack" },       -- right
+    { key = "guard",  lbl = "Guard Area" },   -- down-right
+    { key = "hold",   lbl = "Hold" },         -- down
+    { key = "ammo",   lbl = "Reload Me" },    -- down-left
+    { key = "fire",   lbl = "Hold/Free Fire" }, -- left
+    { key = "heal",   lbl = "Heal Me" },      -- up-left
+}
+A.KEY_TO_WHEEL = { 1, 5, 3, 7, 8, 6, 2, 4 } -- keys 1..8 -> follow, hold, attack, fire, heal, ammo, goto, guard
+
+function A.update_healing(t_now)
+    if grace.heal_pending_until > 0 then
+        if t_now >= grace.heal_pending_until then
+            grace.heal_pending_until = 0
+            show_toast(grace.profile.label .. " couldn't reach you to heal", t_now)
+        elseif A.partner_can_heal() and (grace.pos - player.pos):length() <= A.HEAL_RANGE then
+            if not A.give_heal(t_now) then grace.heal_pending_until = 0 end
+        end
+        return
+    end
+    if not (cfg.heal_player and cfg.heal_auto) or t_now < grace.heal_ready_at or t_now < grace.heal_auto_check then return end
+    grace.heal_auto_check = t_now + 0.5
+    local hp, cur, max = A.player_hit_point()
+    if hp and cur > 0 and cur < max and (cur * 100 / max) <= cfg.heal_threshold then
+        A.request_heal(t_now, false)
+    end
+end
+
 local function kb_merged_device()
     local kb = sdk.get_native_singleton("via.hid.Keyboard")
     if kb == nil or X.t_kb == nil then return nil end
@@ -2942,9 +3502,38 @@ local function gp_merged_device()
     return sdk.call_native_func(gp, X.t_gp, "get_MergedDevice")
 end
 
+function A.run_wheel_order(idx, t_now)
+    local o = A.WHEEL_ORDERS[idx]
+    if o == nil then return end
+    if o.key == "follow" then set_order_move(1, t_now)
+    elseif o.key == "hold" then set_order_move(2, t_now)
+    elseif o.key == "attack" then set_order_move(3, t_now)
+    elseif o.key == "fire" then toggle_hold_fire(t_now)
+    elseif o.key == "heal" then A.request_heal(t_now, true)
+    elseif o.key == "ammo" then A.request_ammo(t_now, true)
+    elseif o.key == "goto" then A.order_go_there(t_now)
+    elseif o.key == "guard" then A.order_guard(t_now)
+    end
+end
+
+-- right stick -> wheel sector 1..8 (1 = up, clockwise), 0 near the middle
+function A.stick_sector(gdev)
+    local ok, ax = pcall(gdev.call, gdev, "get_AxisR")
+    if not ok or ax == nil then return nil end
+    local x, y = ax.x or 0, ax.y or 0
+    if cfg.wheel_invert_y then y = -y end
+    local mag = math.sqrt(x * x + y * y)
+    if mag < 0.3 then return 0 end
+    if mag < 0.6 then return nil end -- in between: keep the last pick
+    local ang = math.atan(x, y) -- 0 = up, clockwise
+    return (math.floor((ang + math.pi / 8) / (math.pi / 4)) % 8) + 1
+end
+
 local function poll_order_hotkeys(t_now)
     if grace.state ~= "ready" or player.in_cutscene or player.in_menu_pause then
         grace.wheel_open = false
+        grace.wheel_pick = 0
+        if grace.wheel_was_open then A.set_wheel_slow(false); grace.wheel_was_open = false end
         return
     end
 
@@ -2961,10 +3550,17 @@ local function poll_order_hotkeys(t_now)
                 if down and not grace.key_prev[vk] then pressed[vk] = true end
                 grace.key_prev[vk] = down
             end
-            if pressed[116] or (kb_wheel and pressed[49]) then set_order_move(1, t_now) end -- F5 / G+1: Follow
-            if pressed[117] or (kb_wheel and pressed[50]) then set_order_move(2, t_now) end -- F6 / G+2: Hold
-            if pressed[118] or (kb_wheel and pressed[51]) then set_order_move(3, t_now) end -- F7 / G+3: Attack
-            if pressed[119] or (kb_wheel and pressed[52]) then toggle_hold_fire(t_now) end  -- F8 / G+4: Hold/Free Fire
+            if pressed[0x74] then set_order_move(1, t_now) end   -- F5 Follow
+            if pressed[0x75] then set_order_move(2, t_now) end   -- F6 Hold
+            if pressed[0x76] then set_order_move(3, t_now) end   -- F7 Attack
+            if pressed[0x77] then toggle_hold_fire(t_now) end    -- F8 Hold / Free Fire
+            if pressed[0x78] then A.request_heal(t_now, true) end  -- F9 Heal Me
+            if pressed[0x79] then A.request_ammo(t_now, true) end  -- F10 Reload Me
+            if kb_wheel then
+                for k = 1, 8 do
+                    if pressed[0x30 + k] then A.run_wheel_order(A.KEY_TO_WHEEL[k], t_now) end -- G + 1..8
+                end
+            end
         end
     end
 
@@ -2975,6 +3571,12 @@ local function poll_order_hotkeys(t_now)
         if gdev and b_up and b_dn and b_lt and b_rt then
             local okb, btns = pcall(gdev.call, gdev, "get_Button")
             if okb and type(btns) == "number" then
+                local b_lb, b_rb = X.gp_bits.LTrigTop, X.gp_bits.RTrigTop
+                if b_lb and b_rb then
+                    local both = (btns & b_lb) ~= 0 and (btns & b_rb) ~= 0
+                    if both and not grace.gp_heal_prev then A.request_heal(t_now, true); grace.wheel_pick = 0 end
+                    grace.gp_heal_prev = both
+                end
                 local mod_bit = (cfg.gamepad_combo == 1 and X.gp_bits.LTrigTop)
                     or (cfg.gamepad_combo == 2 and X.gp_bits.LStickPush) or 0
                 local mod_held = (mod_bit == 0) or ((btns & mod_bit) ~= 0)
@@ -2984,6 +3586,7 @@ local function poll_order_hotkeys(t_now)
                 local dpad_mask = b_up | b_dn | b_lt | b_rt
                 local cur_dpad = btns & dpad_mask
                 local prev_dpad = grace.gp_prev or 0
+                local issued = false
                 if cfg.gamepad_combo == 3 then
                     -- Hold D-Pad (0.35s) mode
                     if cur_dpad ~= 0 and mod_held then
@@ -2991,6 +3594,7 @@ local function poll_order_hotkeys(t_now)
                             grace.gp_hold_t = t_now
                         elseif grace.gp_hold_t > 0 and (t_now - grace.gp_hold_t) >= 0.35 then
                             grace.gp_hold_t = -1
+                            issued = true
                             if (cur_dpad & b_up) ~= 0 then set_order_move(1, t_now)
                             elseif (cur_dpad & b_dn) ~= 0 then set_order_move(2, t_now)
                             elseif (cur_dpad & b_rt) ~= 0 then set_order_move(3, t_now)
@@ -3002,6 +3606,7 @@ local function poll_order_hotkeys(t_now)
                     end
                 elseif mod_held then
                     local newly = cur_dpad & (~prev_dpad)
+                    issued = newly ~= 0
                     if (newly & b_up) ~= 0 then set_order_move(1, t_now)
                     elseif (newly & b_dn) ~= 0 then set_order_move(2, t_now)
                     elseif (newly & b_rt) ~= 0 then set_order_move(3, t_now)
@@ -3009,10 +3614,137 @@ local function poll_order_hotkeys(t_now)
                     end
                 end
                 grace.gp_prev = cur_dpad
+                -- Right stick picks one of the 8 wheel orders while the modifier is held; letting go confirms it
+                if gp_wheel then
+                    local sec = A.stick_sector(gdev)
+                    if sec ~= nil then grace.wheel_pick = sec end
+                    if issued then grace.wheel_pick = 0 end
+                elseif grace.gp_wheel_prev and grace.wheel_pick ~= 0 then
+                    A.run_wheel_order(grace.wheel_pick, t_now)
+                    grace.wheel_pick = 0
+                else
+                    grace.wheel_pick = 0
+                end
+                grace.gp_wheel_prev = gp_wheel
             end
         end
     end
     grace.wheel_open = kb_wheel or gp_wheel
+    if grace.wheel_open ~= grace.wheel_was_open then
+        A.set_wheel_slow(grace.wheel_open and cfg.wheel_slow)
+        grace.wheel_was_open = grace.wheel_open
+    end
+end
+
+-- Partner down: the player holds Interact (F / E, or A) next to them to help them up
+function A.interact_held()
+    local dev = kb_merged_device()
+    if dev then
+        for _, vk in ipairs({ 0x46, 0x45 }) do
+            local ok, v = pcall(dev.call, dev, "isDown", vk)
+            if ok and v == true then return true end
+        end
+    end
+    local gdev, bit = gp_merged_device(), X.gp_bits.RDown
+    if gdev and bit then
+        local ok, b = pcall(gdev.call, gdev, "get_Button")
+        if ok and type(b) == "number" and (b & bit) ~= 0 then return true end
+    end
+    return false
+end
+
+function A.revive_partner_to(pct, t_now, alone)
+    revive_grace()
+    grace.hp = math.max(1, math.floor(cfg.max_hp * pct / 100))
+    grace.down_since, grace.revive_t = 0, 0
+    show_toast(alone and (grace.profile.label .. " got back up") or ("You helped " .. grace.profile.label .. " up"), t_now)
+    speak_partner_line("revived", t_now, true)
+    crumb(alone and "partner got up alone" or "player helped the partner up")
+end
+
+function A.update_partner_revive(t_now, dt)
+    if not grace.dead or cfg.invincible then
+        grace.revive_t = 0
+        return
+    end
+    if cfg.self_revive > 0 and grace.down_since > 0 and t_now - grace.down_since >= cfg.self_revive then
+        A.revive_partner_to(25, t_now, true)
+        return
+    end
+    local near = player.pos ~= nil and grace.pos ~= nil and (player.pos - grace.pos):length() <= 1.9
+    if near and A.interact_held() then
+        grace.revive_t = grace.revive_t + dt
+        if grace.revive_t >= cfg.revive_hold then A.revive_partner_to(cfg.revive_hp_pct, t_now, false) end
+    else
+        grace.revive_t = math.max(0, grace.revive_t - dt * 2.0)
+    end
+end
+
+-- Catch-up / unstuck teleports: only to a spot the camera can't see, from a spot it can't see
+function A.point_on_screen(pt)
+    local cp, cd = player.cam_pos, player.cam_dir
+    if cp == nil or cd == nil then return false end
+    local v = pt - cp
+    local len = v:length()
+    if len < 0.5 then return true end
+    if (v.x * cd.x + v.y * cd.y + v.z * cd.z) / len < 0.45 then return false end -- outside the view cone
+    return wall_ray(cp, pt) == nil
+end
+
+function A.body_on_screen(pos)
+    return A.point_on_screen(Vector3f.new(pos.x, pos.y + 1.2, pos.z)) or A.point_on_screen(Vector3f.new(pos.x, pos.y + 0.3, pos.z))
+end
+
+function A.hidden_warp_spot()
+    local cands = { compute_follow_spot() }
+    local tr = player.trail
+    for i = #tr, 1, -1 do
+        local p = tr[i]
+        local d = math.sqrt((p.x - player.pos.x) ^ 2 + (p.z - player.pos.z) ^ 2)
+        if d >= 2.5 and d <= 9.0 and math.abs(p.y - player.pos.y) < 1.5 then
+            cands[#cands + 1] = Vector3f.new(p.x, p.y, p.z)
+            if #cands >= 7 then break end
+        end
+    end
+    local f, r = player.rot * Vector3f.new(0, 0, 1), player.rot * Vector3f.new(1, 0, 0)
+    cands[#cands + 1] = player.pos - f * 2.2
+    cands[#cands + 1] = player.pos - f * 1.6 + r * 1.6
+    cands[#cands + 1] = player.pos - f * 1.6 - r * 1.6
+    for _, c in ipairs(cands) do
+        local gy, ok = snap_ground_near_player(c.x, c.z, player.pos.y)
+        if ok then
+            local spot = Vector3f.new(c.x, gy, c.z)
+            if not A.body_on_screen(spot) then return spot end
+        end
+    end
+    return nil
+end
+
+function A.do_warp(pos, why)
+    grace.pos = pos
+    grace.ground_checked = true
+    grace.vel = Vector3f.new(0, 0, 0)
+    grace.strand_reset = 3
+    grace.moving = false
+    grace.running = false
+    grace.nav_path = nil
+    grace.warps = grace.warps + 1
+    crumb("partner teleported (" .. tostring(why) .. ")")
+end
+
+-- force: warp even if the camera would see it (after trying long enough)
+function A.try_warp(t_now, force, why)
+    if not cfg.smart_warp or force then
+        local spot = (cfg.smart_warp and A.hidden_warp_spot()) or compute_follow_spot()
+        spot = Vector3f.new(spot.x, snap_ground_near_player(spot.x, spot.z, player.pos.y), spot.z)
+        A.do_warp(spot, why)
+        return true
+    end
+    if A.body_on_screen(grace.pos) then return false end
+    local spot = A.hidden_warp_spot()
+    if spot == nil then return false end
+    A.do_warp(spot, why)
+    return true
 end
 
 local function set_partner_mot_paused(paused)
@@ -3039,7 +3771,7 @@ local function update_grace_ai(t_now)
     end
     set_partner_mot_paused(false)
 
-    local dt = math.max(0.001, math.min(0.1, t_now - grace.last_tick))
+    local dt = math.max(0.001, math.min(0.1, t_now - grace.last_tick)) * grace.time_scale
     grace.last_tick = t_now
 
     attach_weapons()
@@ -3063,6 +3795,9 @@ local function update_grace_ai(t_now)
         grace.strand_reset = 3
         set_partner_visible(true)
     end
+
+    A.update_healing(t_now)
+    A.update_ammo_assist(t_now)
 
     -- Vertical Ladder Climb / Descend Traversal: when player climbs a ladder (> 1.45 m vertical gap within 5 m horizontally), animate & traverse smoothly
     if cfg.partner_ladders and grace.order_move ~= 2 and grace.grab_state == "none" then
@@ -3116,20 +3851,21 @@ local function update_grace_ai(t_now)
         refresh_enemy_aggro(t_now)
     end
 
+    A.update_partner_revive(t_now, dt)
     local locked_in_action = update_grab_and_melee(enemies, t_now, dt)
     if not locked_in_action then
         local to_player = (player.pos - grace.pos):length()
         local spot, urgent_leash, move_note = pick_goal_point(enemies, t_now)
+        local warped = false
         if grace.order_move ~= 2 and to_player > cfg.teleport_dist then
-            grace.pos = compute_follow_spot()
-            grace.pos = Vector3f.new(grace.pos.x, snap_ground_near_player(grace.pos.x, grace.pos.z, player.pos.y), grace.pos.z)
-            grace.ground_checked = true
-            grace.vel = Vector3f.new(0, 0, 0)
-            grace.strand_reset = 3
-            grace.moving = false
-            grace.running = false
-            grace.nav_path = nil
+            if grace.separated_since == 0 then grace.separated_since = t_now end
+            -- out of view at once; if no hidden spot turns up within 5 s, warp anyway
+            warped = A.try_warp(t_now, t_now - grace.separated_since > 5.0, "too far")
+            if warped then grace.separated_since = 0 end
         else
+            grace.separated_since = 0
+        end
+        if not warped then
             local move_wp = nav_query_next(spot, t_now, enemies)
             if move_wp == nil and grace.order_move ~= 2 and to_player > 1.6 then
                 local g_eye = Vector3f.new(grace.pos.x, grace.pos.y + 1.25, grace.pos.z)
@@ -3203,10 +3939,15 @@ local function update_grace_ai(t_now)
                         grace.moving = true
                         grace.running = want_run or speed_xz > (cfg.move_speed * 0.60)
                         grace.walk_phase = grace.walk_phase + dt * (grace.running and 11.5 or 7.5)
-                        local step_idx = math.floor(grace.walk_phase / math.pi)
-                        if step_idx ~= grace.last_step_idx then
-                            grace.last_step_idx = step_idx
-                            trigger_body_sound(SND_FOOTSTEPS[1 + (step_idx % #SND_FOOTSTEPS)], false)
+                        -- One footstep per stride actually walked; slow creeping / position nudges make no sound
+                        local stride = grace.running and 1.05 or 0.72
+                        grace.step_dist = grace.step_dist + step
+                        if speed_xz < 0.9 then
+                            grace.step_dist = math.min(grace.step_dist, stride * 0.5)
+                        elseif grace.step_dist >= stride then
+                            grace.step_dist = 0
+                            grace.last_step_idx = grace.last_step_idx + 1
+                            A.trigger_footstep(SND_FOOTSTEPS[1 + (grace.last_step_idx % #SND_FOOTSTEPS)])
                         end
                     end
                 else
@@ -3236,12 +3977,10 @@ local function update_grace_ai(t_now)
                     grace.nav_path = nil
                     grace.steer_vec = nil
                     grace.roam_pos = compute_follow_spot()
-                elseif grace.stuck_timer > 8.5 and grace.order_move ~= 2 and to_player > 10.0 then
-                    grace.pos = compute_follow_spot()
-                    grace.pos = Vector3f.new(grace.pos.x, snap_ground_near_player(grace.pos.x, grace.pos.z, player.pos.y), grace.pos.z)
-                    grace.strand_reset = 3
-                    grace.nav_path = nil
-                    grace.stuck_timer = 0
+                elseif grace.stuck_timer > (cfg.smart_warp and 3.5 or 8.5) and grace.order_move ~= 2
+                        and to_player > (cfg.smart_warp and 3.0 or 10.0) then
+                    -- stuck: hop out of view (forced after 10 s)
+                    if A.try_warp(t_now, grace.stuck_timer > 10.0, "stuck") then grace.stuck_timer = 0 end
                 end
             else
                 grace.stuck_timer = 0
@@ -3279,6 +4018,10 @@ local function update_grace_ai(t_now)
             grace.target_id = lof_blocked and "player in line of fire"
                 or (move_note or string.format("%s (%d HP%s)", track.kind, track.cur, track.down and ", down" or ""))
             grace.target_hp = track.cur
+            if shoot_tgt then
+                grace.last_target_addr = shoot_tgt.addr
+                grace.last_target_until = t_now + 1.5
+            end
             grace.vigilance_pos = aim_pt
             grace.vigilance_until = t_now + 2.5
             want_aim = true
@@ -3297,6 +4040,13 @@ local function update_grace_ai(t_now)
                     end
                 end
             end
+        elseif cfg.ai_mirror and player.aiming and player.cam_dir then
+            -- the player aims: raise the gun and cover the same direction
+            desired_yaw = math.atan(player.cam_dir.x, player.cam_dir.z)
+            grace.aim_pitch = math.max(-0.48, math.min(0.48, math.asin(math.max(-1.0, math.min(1.0, player.cam_dir.y)))))
+            grace.target_id = "covering your aim"
+            grace.target_hp = 0
+            want_aim = true
         elseif t_now < grace.vigilance_until and grace.vigilance_pos then
             local td = grace.vigilance_pos - grace.pos
             if (td.x * td.x + td.z * td.z) > 0.25 then
@@ -3468,6 +4218,7 @@ end
 
 local function gui_lifecycle_tick()
     flush_pending_damage()
+    if grace.state == "ready" then pcall(A.process_ammo_drop) end
     if pending_lmd_scene ~= nil then
         local target_sc = pending_lmd_scene
         pending_lmd_scene = nil
@@ -3510,7 +4261,18 @@ end
 re.on_pre_application_entry("UpdateBehavior", function()
     local t_now = now()
     update_player_state()
+    A.update_player_grab(t_now)
     poll_order_hotkeys(t_now)
+    if t_now >= A.crumbs.status_at then
+        A.crumbs.status_at = t_now + 10.0
+        crumb(string.format("status: player=%s chapter=%s lmd=%s cutscene=%s partner=%s/%s order=%d/%s fire=%d hp=%s dist=%s target=%s grab=%s %.2fms",
+            player.kind, player.chapter, tostring(player.is_lmd), tostring(player.in_cutscene), grace.state,
+            grace.profile_key or "?", grace.order_move, grace.order_move == 2 and grace.hold_kind or "-", grace.order_fire,
+            cfg.invincible and "inv" or tostring(math.floor(grace.hp)),
+            (grace.pos and player.pos) and string.format("%.1f", (grace.pos - player.pos):length()) or "-",
+            tostring(grace.target_id), tostring(A.player_grab ~= nil), grace.tick_ms or 0))
+    end
+    A.flush_crumbs(t_now)
     if not gui_lifecycle_hooked then
         gui_lifecycle_tick()
     end
@@ -3542,23 +4304,46 @@ local function draw_world_hp_bar(anchor_3d, ratio)
     pcall(draw.outline_rect, x - 1, y - 1, w + 2, h + 2, 0xCCFFFFFF)
 end
 
+A.WHEEL_KEY_OF = {} -- wheel slot -> keyboard number
+for k, idx in ipairs(A.KEY_TO_WHEEL) do A.WHEEL_KEY_OF[idx] = k end
+A.WHEEL_DPAD = { [1] = "D-Up", [3] = "D-Rt", [5] = "D-Dn", [7] = "D-Lt" }
+
 local function draw_command_wheel()
     if not grace.wheel_open or grace.state ~= "ready" then return end
     local ok_ds, ds = pcall(imgui.get_display_size)
     local cx = (ok_ds and ds) and (ds.x * 0.5) or 960
     local cy = (ok_ds and ds) and (ds.y * 0.5) or 540
-    pcall(draw.filled_circle, cx, cy, 138, 0xCC10141A, 40)
-    pcall(draw.outline_circle, cx, cy, 138, 0xEECCCCCC, 40)
-    pcall(draw.filled_circle, cx, cy, 42, 0xEE182028, 28)
-    pcall(draw.text, "ORDERS\n[1-4 / DPad]", cx - 44, cy - 16, 0xFFFFFFFF)
-    local items = {
-        { lbl = "[1 / D-Up] Follow\n(F5)", x = cx - 54, y = cy - 118, act = grace.order_move == 1 },
-        { lbl = "[3 / D-Rt] Attack\n(F7)", x = cx + 48, y = cy - 14, act = grace.order_move == 3 },
-        { lbl = "[4 / D-Lt]\n" .. (grace.order_fire == 2 and "Free Fire (F8)" or "Hold Fire (F8)"), x = cx - 134, y = cy - 14, act = grace.order_fire == 2 },
-        { lbl = "[2 / D-Dn] Hold\n(F6)", x = cx - 54, y = cy + 68, act = grace.order_move == 2 },
-    }
-    for _, it in ipairs(items) do
-        pcall(draw.text, it.lbl, it.x, it.y, it.act and 0xFF66FF88 or 0xFFEEEEEE)
+    pcall(draw.filled_circle, cx, cy, 170, 0xCC10141A, 48)
+    pcall(draw.outline_circle, cx, cy, 170, 0xEECCCCCC, 48)
+    pcall(draw.filled_circle, cx, cy, 44, 0xEE182028, 28)
+    pcall(draw.text, "ORDERS\nG+1-8 / stick", cx - 46, cy - 16, 0xFFFFFFFF)
+    for idx, o in ipairs(A.WHEEL_ORDERS) do
+        local ang = (idx - 1) * math.pi / 4
+        local px, py = cx + math.sin(ang) * 116, cy - math.cos(ang) * 116
+        local lbl = o.lbl
+        if o.key == "fire" then lbl = grace.order_fire == 2 and "Free Fire" or "Hold Fire" end
+        if o.key == "heal" and grace.heal_ready_at > now() then lbl = string.format("Heal Me %ds", math.ceil(grace.heal_ready_at - now())) end
+        if o.key == "ammo" and grace.ammo_ready_at > now() then lbl = string.format("Reload Me %ds", math.ceil(grace.ammo_ready_at - now())) end
+        local hint = "[" .. tostring(A.WHEEL_KEY_OF[idx]) .. (A.WHEEL_DPAD[idx] and (" / " .. A.WHEEL_DPAD[idx]) or "") .. "]"
+        local active = (o.key == "follow" and grace.order_move == 1)
+            or (o.key == "hold" and grace.order_move == 2 and grace.hold_kind == "hold")
+            or (o.key == "goto" and grace.order_move == 2 and grace.hold_kind == "goto")
+            or (o.key == "guard" and grace.order_move == 2 and grace.hold_kind == "guard")
+            or (o.key == "attack" and grace.order_move == 3)
+            or (o.key == "fire" and grace.order_fire == 2)
+        local col = (grace.wheel_pick == idx) and 0xFF33DDFF or (active and 0xFF66FF88 or 0xFFEEEEEE)
+        if grace.wheel_pick == idx then pcall(draw.filled_circle, px, py + 6, 30, 0x5533DDFF, 20) end
+        pcall(draw.text, hint .. "\n" .. lbl, px - 40, py - 10, col)
+    end
+end
+
+function A.draw_floor_ring(center, radius, color)
+    local prev = nil
+    for i = 0, 24 do
+        local a = i / 24 * 2 * math.pi
+        local okp, sp = pcall(draw.world_to_screen, Vector3f.new(center.x + math.cos(a) * radius, center.y + 0.05, center.z + math.sin(a) * radius))
+        if okp and sp and prev then pcall(draw.line, prev.x, prev.y, sp.x, sp.y, color) end
+        prev = (okp and sp) or nil
     end
 end
 
@@ -3567,7 +4352,8 @@ re.on_frame(function()
     if cfg.show_tag and grace.state == "ready" and grace.pos and grace.visible then
         local pname = grace.profile.label
         local ord = grace.order_fire == 2 and " | Hold Fire"
-            or (grace.order_move == 2 and " | Hold" or (grace.order_move == 3 and " | Attack" or ""))
+            or (grace.order_move == 2 and (grace.hold_kind == "goto" and " | Go There"
+                or (grace.hold_kind == "guard" and " | Guard" or " | Hold")) or (grace.order_move == 3 and " | Attack" or ""))
         local head = (grace.joints["Head_0"] or grace.joints["Head"]) and (grace.joints["Head_0"] or grace.joints["Head"]):call("get_Position")
             or (grace.pos + Vector3f.new(0, 1.72, 0))
         local anchor = head + Vector3f.new(0, 0.25, 0)
@@ -3580,7 +4366,8 @@ re.on_frame(function()
             local ratio = math.max(0, math.min(1, grace.hp / math.max(1, cfg.max_hp)))
             local bars = math.floor(ratio * 10 + 0.5)
             local bar_str = string.rep("|", bars) .. string.rep(".", 10 - bars)
-            local label = grace.dead and (pname .. " [DOWN - 0 HP]")
+            local label = grace.dead and string.format("%s [DOWN] hold F / A next to them to help up%s", pname,
+                    grace.revive_t > 0 and string.format(" (%d%%)", math.floor(100 * grace.revive_t / math.max(0.1, cfg.revive_hold))) or "")
                 or string.format("%s [%d/%d HP] [%s]%s", pname, math.floor(grace.hp), cfg.max_hp, bar_str, ord)
             local col = grace.dead and 0xFF4444FF or (ratio > 0.55 and 0xFF66FF88 or (ratio > 0.25 and 0xFF44CCFF or 0xFF4455FF))
             pcall(draw.world_text, label, anchor, col)
@@ -3588,6 +4375,12 @@ re.on_frame(function()
         end
     end
     draw_command_wheel()
+    if cfg.order_markers and grace.state == "ready" and grace.order_move == 2 and grace.hold_pos and not player.in_cutscene then
+        local col = grace.hold_kind == "guard" and 0xFF33CCFF or 0xFF66FF88
+        A.draw_floor_ring(grace.hold_pos, grace.hold_kind == "guard" and 4.0 or 0.6, col)
+        local lbl = grace.hold_kind == "guard" and "GUARD" or (grace.hold_kind == "goto" and "GO THERE" or "HOLD")
+        pcall(draw.world_text, lbl, grace.hold_pos + Vector3f.new(0, 0.35, 0), col)
+    end
     if t_now < grace.voice_until and grace.voice_text ~= "" then
         if grace.pos and grace.visible then
             local head = (grace.joints["Head_0"] or grace.joints["Head"]) and (grace.joints["Head_0"] or grace.joints["Head"]):call("get_Position")
@@ -3652,6 +4445,13 @@ re.on_draw_ui(function()
     if imgui.button("Attack Target [F7]") then set_order_move(3, t_ui) end
     imgui.same_line()
     if imgui.button((grace.order_fire == 2 and "Free Fire [F8]" or "Hold Fire [F8]")) then toggle_hold_fire(t_ui) end
+    imgui.same_line()
+    if imgui.button("Heal Me [F9]") then A.request_heal(t_ui, true) end
+    if imgui.button("Reload Me [F10]") then A.request_ammo(t_ui, true) end
+    imgui.same_line()
+    if imgui.button("Go There [G+7]") then A.order_go_there(t_ui) end
+    imgui.same_line()
+    if imgui.button("Guard Area [G+8]") then A.order_guard(t_ui) end
     imgui.separator()
     local prev_inv = cfg.invincible
     c, cfg.invincible = imgui.checkbox("Invincible Partner (no death)", cfg.invincible)
@@ -3672,7 +4472,9 @@ re.on_draw_ui(function()
     c, cfg.combat_enabled = imgui.checkbox("Combat (aim, shoot & melee)", cfg.combat_enabled); changed = changed or c
     c, cfg.melee_enabled = imgui.checkbox("Close-range melee & stagger finishers", cfg.melee_enabled); changed = changed or c
     c, cfg.stealth_assist = imgui.checkbox("Stealth respect in Campaign (hold fire if undetected)", cfg.stealth_assist); changed = changed or c
-    c, cfg.zombie_aggro = imgui.checkbox("Zombies target Partner", cfg.zombie_aggro); changed = changed or c
+    local aggro_idx = math.max(0, math.min(4, cfg.aggro_level)) + 1
+    c, aggro_idx = imgui.combo("Enemy attention on Partner", aggro_idx, A.AGGRO_LABELS)
+    if c then cfg.aggro_level = aggro_idx - 1; changed = true end
     c, cfg.zombies_can_grab = imgui.checkbox("Zombies can grab Partner", cfg.zombies_can_grab); changed = changed or c
     c, cfg.use_motion = imgui.checkbox("Native RE9 3-layer & facial animations", cfg.use_motion); changed = changed or c
     c, cfg.use_navmesh = imgui.checkbox("NavMesh pathfinding (via.navigation)", cfg.use_navmesh); changed = changed or c
@@ -3680,7 +4482,33 @@ re.on_draw_ui(function()
     c, cfg.dodge_player_fire = imgui.checkbox("Dodge player's line of fire", cfg.dodge_player_fire); changed = changed or c
     c, cfg.no_orbit = imgui.checkbox("Stay calm nearby (don't revolve behind player)", cfg.no_orbit); changed = changed or c
     c, cfg.partner_ladders = imgui.checkbox("Enable ladder climbing / descending", cfg.partner_ladders); changed = changed or c
-    c, cfg.command_hotkeys = imgui.checkbox("Keyboard Orders (Hold G + 1-4 & F5-F8)", cfg.command_hotkeys); changed = changed or c
+    c, cfg.smart_warp = imgui.checkbox("Teleport only out of view (catch-up & unstuck)", cfg.smart_warp); changed = changed or c
+    c, cfg.rescue_player = imgui.checkbox("Rescue you from grabs", cfg.rescue_player); changed = changed or c
+    c, cfg.ai_mirror = imgui.checkbox("Raise gun when you aim", cfg.ai_mirror); changed = changed or c
+    c, cfg.strong_tactics = imgui.checkbox("Strong enemy tactics (headshots, back off until staggered)", cfg.strong_tactics); changed = changed or c
+    if cfg.strong_tactics then
+        c, cfg.strong_hp = imgui.slider_int("Strong enemy: max HP at least", cfg.strong_hp, 1000, 20000); changed = changed or c
+    end
+    c, cfg.partner_ammo = imgui.combo("Partner ammo", cfg.partner_ammo, { "Infinite", "Limited (knife when empty)" }); changed = changed or c
+    if cfg.partner_ammo == 2 then
+        c, cfg.partner_ammo_max = imgui.slider_int("Partner spare rounds", cfg.partner_ammo_max, 12, 300); changed = changed or c
+        imgui.text(string.format("Spare rounds now: %d", grace.ammo_reserve))
+        imgui.same_line()
+        if imgui.button("Give Partner Ammo") then A.give_partner_ammo(t_ui) end
+    end
+    c, cfg.ammo_player = imgui.checkbox("Partner drops ammo for you (Reload Me: F10 / G+6)", cfg.ammo_player); changed = changed or c
+    if cfg.ammo_player then
+        c, cfg.ammo_cooldown = imgui.slider_int("Ammo drop cooldown (s)", cfg.ammo_cooldown, 15, 300); changed = changed or c
+    end
+    if not cfg.invincible then
+        c, cfg.revive_hold = imgui.slider_float("Help up: hold Interact (s)", cfg.revive_hold, 0.3, 4.0, "%.1f"); changed = changed or c
+        c, cfg.revive_hp_pct = imgui.slider_int("Partner HP after help up (%)", cfg.revive_hp_pct, 10, 100); changed = changed or c
+        c, cfg.self_revive = imgui.slider_int("Partner gets up alone after (s, 0 = never)", cfg.self_revive, 0, 180); changed = changed or c
+    end
+    c, cfg.command_hotkeys = imgui.checkbox("Keyboard Orders (Hold G + 1-8 & F5-F10)", cfg.command_hotkeys); changed = changed or c
+    c, cfg.wheel_slow = imgui.checkbox("Slow time while the command wheel is open", cfg.wheel_slow); changed = changed or c
+    c, cfg.wheel_invert_y = imgui.checkbox("Command wheel: flip right stick up / down", cfg.wheel_invert_y); changed = changed or c
+    c, cfg.order_markers = imgui.checkbox("Order markers on the floor (Hold / Go There / Guard)", cfg.order_markers); changed = changed or c
     c, cfg.gamepad_commands = imgui.checkbox("Controller Orders (RE5/RE6 D-Pad style)", cfg.gamepad_commands); changed = changed or c
     if cfg.gamepad_commands then
         c, cfg.gamepad_combo = imgui.combo("Controller Order Binding", cfg.gamepad_combo, {
@@ -3691,6 +4519,14 @@ re.on_draw_ui(function()
         }); changed = changed or c
     end
     c, cfg.sound_fx = imgui.checkbox("Combat, footstep & response audio FX", cfg.sound_fx); changed = changed or c
+    c, cfg.footstep_sounds = imgui.checkbox("Partner footstep sounds", cfg.footstep_sounds); changed = changed or c
+    c, cfg.heal_player = imgui.checkbox("Partner heals you (Heal Me: F9 / G+5 / LB+RB)", cfg.heal_player); changed = changed or c
+    if cfg.heal_player then
+        c, cfg.heal_auto = imgui.checkbox("Auto-heal when your HP is low", cfg.heal_auto); changed = changed or c
+        c, cfg.heal_threshold = imgui.slider_int("Auto-heal at HP (%)", cfg.heal_threshold, 10, 80); changed = changed or c
+        c, cfg.heal_amount = imgui.slider_int("Heal amount (% of max HP)", cfg.heal_amount, 10, 100); changed = changed or c
+        c, cfg.heal_cooldown = imgui.slider_int("Heal cooldown (s)", cfg.heal_cooldown, 10, 180); changed = changed or c
+    end
     c, cfg.los_check = imgui.checkbox("Line-of-sight check", cfg.los_check); changed = changed or c
     c, cfg.show_tag = imgui.checkbox("Show world name / HP tag", cfg.show_tag); changed = changed or c
     local cat_ui = get_costume_catalog(grace.profile)
@@ -3738,9 +4574,13 @@ re.on_draw_ui(function()
     imgui.text(string.format("State: %s (%d parts, mot=%s, nav=%s, trail=%d, %.2f ms/f)",
         grace.state, #grace.parts, tostring(grace.mot_ready), tostring(grace.nav_active), #player.trail, grace.tick_ms))
     imgui.text(string.format("Order: %s (%s) | Target: %s | Action: %s | Grabs: %d",
-        ORDER_LABELS[grace.order_move] or "Follow",
+        (grace.order_move == 2 and grace.hold_kind == "goto" and "Go There")
+            or (grace.order_move == 2 and grace.hold_kind == "guard" and "Guard Area")
+            or ORDER_LABELS[grace.order_move] or "Follow",
         grace.order_fire == 2 and "Hold Fire" or "Free Fire",
         grace.target_id, grace.grab_state, grace.grabs_survived))
+    imgui.text(string.format("Assist: %d heals | %d ammo drops | %d rescues | %d teleports | crumbs: reframework/data/%s",
+        grace.heals_given, grace.ammo_given, grace.rescues, grace.warps, A.CRUMBS_FILE))
     imgui.text(string.format("Stats: %d shots (%d/%d clip) | %d melee | %d kills | %s",
         grace.shots_fired, grace.shots_in_clip, cfg.clip_size, grace.melee_hits, grace.kills,
         cfg.invincible and "Invincible: ON" or string.format("HP: %d/%d", math.floor(grace.hp), cfg.max_hp)))
@@ -3758,5 +4598,11 @@ _G.grace_partner_lmd = {
     damage = apply_grace_damage,
     set_order = set_order_move,
     toggle_hold_fire = toggle_hold_fire,
+    heal = A.request_heal,
+    ammo = A.request_ammo,
+    go_there = A.order_go_there,
+    guard = A.order_guard,
+    version = MOD_VERSION,
+    crumb = crumb,
 }
 _G.re9_ai_partner = _G.grace_partner_lmd

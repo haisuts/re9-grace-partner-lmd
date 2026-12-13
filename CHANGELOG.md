@@ -1,5 +1,64 @@
 # Changelog / История изменений
 
+## [4.3.1] - 2026-12-13
+### English
+- **Fixed the constant "tsk" sound while the partner moves:**
+  - Footsteps no longer go through `SoundContainer.triggerMaterial(id, pos, 0)`. Material `0` means "no surface" and was heard as a thin, endless "tsk". Steps now start with the partner's own root as the source object, the same way the game starts the player's, so the game picks the real floor material itself.
+  - Footsteps now follow the distance actually walked (one per `0.72 m` stride walking, `1.05 m` running) instead of a fixed timer. Creeping and small position nudges below `0.9 m/s` make no sound.
+  - New option: **Partner footstep sounds**.
+- **Partner heals you** (inspired by RE2 Co-op: HUNK):
+  - **Heal Me** order: `F9`, `G + 5`, `LB + RB` on a controller, a command wheel entry or the menu button. If the partner is too far away, they walk over first (up to 10 s).
+  - **Auto-heal**: when your HP is at or below **35 %**, a partner within 12 m comes over and heals you.
+  - Each heal restores **40 %** of your max HP and has a **45 s** cooldown. Threshold, amount and cooldown can all be changed. The heal uses the game's own `HitPoint.recovery`.
+- **Fixed: the partner never noticed you aiming or crouching.** A Lua multiple-assignment slip made `player.aiming` and `player.crouched` always `false`. As a result, **"Stay Out of My Shot"** never triggered, and in stealth enemies within 4.2 m counted as alerted even while you crouched. Aiming now reads `IsHolding`, falling back to `IsShooting`.
+- **Rescue from grabs:** when an enemy grabs you, it becomes the partner's first target. The partner runs over, and one melee hit or two shots on that enemy free you. Grabs are detected through the game's `GrappleFsmController`.
+- **Reload Me:** the partner drops ammo for the gun in your hands in front of you (15 rounds for a handgun; the ammo type comes from the game's own item data, so Leon gets Leon's rounds and Grace gets Grace's). Use `F10`, `G + 6`, the wheel or the menu. The cooldown is 60 s; if the partner is far away, they walk over first.
+- **8-order command wheel:** Follow, Go There, Attack, Guard Area, Hold, Reload Me, Hold/Free Fire and Heal Me. On a keyboard, hold `G` and press `1`–`8`. On a controller, hold the modifier, point the right stick and let go to confirm. The D-pad orders still work. **Time slows to 30 %** while the wheel is open.
+  - **Go There:** the partner goes to the spot your camera points at and holds there. The spot is pulled 0.7 m back from the wall it hits, so it's always reachable.
+  - **Guard Area:** the partner guards the spot where you stand and moves freely within 4 m of it.
+  - Hold, Go There and Guard show a **ring and a label on the floor**.
+- **Raise gun when you aim:** with no target of their own, the partner aims the way you aim.
+- **Smarter targeting:** the current target keeps a bonus for 1.5 s, so the partner no longer flicks between two similar enemies. If the target is hidden behind a door frame or shelf, the partner side-steps until they have a clear shot.
+- **Strong enemy tactics:** against enemies with at least 4000 max HP (adjustable), the partner aims for the head, backs off behind you until the enemy is staggered, and doesn't start plain melee against them.
+- **Partner ammo: Infinite or Limited.** In Limited mode the partner has 90 spare rounds. When they run out, they say so and fight with melee only. The rounds refill on every spawn or area load, or with the **Give Partner Ammo** button.
+- **Enemy attention** (Off / Less / Normal / More / Most) replaces the on/off "Zombies target Partner" switch. Old settings carry over: off becomes Off.
+- **Help a downed partner up:** with Invincible off, a partner at 0 HP stays down. Stand next to them and hold Interact (`F` / `E` / `A`) for 1.2 s; they get up with 50 % HP. Optional: they get up alone after N seconds.
+- **Out-of-view teleports:** catch-up and unstuck teleports now wait until the camera can't see the partner or the destination (a spot from your trail or behind you). If no hidden spot turns up within 5 s (10 s when stuck), the partner teleports anyway. The unstuck teleport now kicks in after 3.5 s instead of 8.5 s.
+- **Crash breadcrumbs:** `reframework/data/grace_partner_crumbs.txt` keeps the last 200 events plus a status line every 10 s. The previous session's file is kept as `grace_partner_crumbs_prev.txt`; send it with crash reports.
+- **Install check** (`grace_partner_check.lua`): a separate script that shows a pop-up on the title screen about a second copy of the mod, a main script that didn't start, mixed versions, an old REFramework or a different game version.
+- **Settings migration** (`config_version`): when a setting changes, the old file is first saved as `grace_partner_lmd_before_config_vN.json`.
+- A second copy of the mod in `autorun` now steps aside instead of spawning a second partner.
+- No more `[JSON] Failed to load file` error in the REFramework log on the first start: a settings file is only read once it exists.
+
+### Русский
+- **Исправлен постоянный звук «tsk» при движении напарника:**
+  - Шаги больше не идут через `triggerMaterial(id, pos, 0)`. Материал `0` значит «без поверхности», отсюда и тонкое бесконечное «tsk». Теперь источник звука — сам напарник, как у игрока, и игра сама выбирает материал пола.
+  - Шаги звучат по пройденному расстоянию (`0.72 м` шагом, `1.05 м` бегом), а не по таймеру. Медленное подкрадывание и мелкие сдвиги (`< 0.9 м/с`) звука не дают.
+  - Новая опция: **Partner footstep sounds**.
+- **Напарник лечит игрока** (вдохновлено RE2 Co-op: HUNK):
+  - Приказ **Heal Me**: `F9`, `G + 5`, `LB + RB` на геймпаде, пункт в колесе приказов или кнопка в меню. Если напарник далеко, он сначала подходит (до 10 с).
+  - **Автолечение**: при HP **≤ 35 %** напарник в радиусе 12 м подходит и лечит.
+  - Одно лечение восстанавливает **40 %** максимального HP, перезарядка **45 с**. Порог, количество и перезарядку можно менять. Лечение идёт через встроенный в игру `HitPoint.recovery`.
+- **Исправлено: напарник не замечал, что вы целитесь или пригнулись.** Из-за ошибки в множественном присваивании Lua `player.aiming` и `player.crouched` всегда были `false`. Поэтому **«Не мешай стрелять»** не срабатывало ни разу, а в стелсе враги ближе 4,2 м считались заметившими вас даже в приседе. Прицеливание теперь читается из `IsHolding`, запасной вариант — `IsShooting`.
+- **Спасение из захвата:** схвативший вас враг становится первой целью напарника. Напарник подбегает, и один удар в ближнем бою или два попадания по этому врагу освобождают вас. Захват определяется через встроенный в игру `GrappleFsmController`.
+- **Reload Me:** напарник бросает перед вами патроны к оружию у вас в руках (15 штук для пистолета; тип патронов берётся из данных игры, так что Леон получает патроны Леона, а Грейс — патроны Грейс). Вызов: `F10`, `G + 6`, колесо или меню. Перезарядка 60 с; если напарник далеко, он сначала подходит.
+- **Колесо на 8 приказов:** Follow, Go There, Attack, Guard Area, Hold, Reload Me, Hold/Free Fire и Heal Me. На клавиатуре: удерживайте `G` и нажимайте `1`–`8`. На геймпаде: удерживайте модификатор, наведите правый стик и отпустите модификатор, чтобы подтвердить. Приказы на крестовине работают как раньше. **Пока колесо открыто, время замедляется до 30 %.**
+  - **Go There:** напарник идёт туда, куда смотрит камера, и остаётся там. Точка отодвигается на 0,7 м от стены, в которую смотрит камера, чтобы до неё всегда можно было дойти.
+  - **Guard Area:** напарник охраняет место, где вы стоите, и свободно двигается в пределах 4 м.
+  - Для Hold, Go There и Guard на полу видны **кольцо и подпись**.
+- **Поднимает оружие, когда целитесь вы:** если у напарника нет своей цели, он целится туда же, куда и вы.
+- **Умнее выбирает цель:** текущая цель сохраняет приоритет 1,5 с, поэтому напарник больше не мечется между двумя похожими врагами. Если цель закрыта косяком или полкой, напарник делает шаг в сторону, пока не откроется выстрел.
+- **Тактика против сильных врагов:** против врагов с максимальным HP от 4000 (настраивается) напарник стреляет в голову, отходит за вас, пока враг не оглушён, и не начинает с ним обычный ближний бой.
+- **Патроны напарника: бесконечные или ограниченные.** В режиме Limited у напарника 90 запасных патронов. Когда они кончаются, он говорит об этом и дерётся только в ближнем бою. Запас пополняется при каждом появлении напарника или загрузке локации, а также кнопкой **Give Partner Ammo**.
+- **Внимание врагов** (Off / Less / Normal / More / Most) вместо переключателя «Zombies target Partner». Старые настройки переносятся: выключенный переключатель становится Off.
+- **Поднять упавшего напарника:** если бессмертие выключено, напарник при 0 HP остаётся лежать. Встаньте рядом и удерживайте «Взаимодействие» (`F` / `E` / `A`) 1,2 с — напарник встанет с 50 % HP. По желанию: напарник встаёт сам через N секунд.
+- **Телепорт вне кадра:** телепорты «догнать» и «застрял» теперь ждут, пока камера не видит ни напарника, ни точку назначения (точку из вашего маршрута или за спиной). Если скрытое место не нашлось за 5 с (за 10 с при застревании), напарник телепортируется всё равно. Телепорт при застревании теперь срабатывает через 3,5 с вместо 8,5 с.
+- **Журнал для отчётов о вылетах:** `reframework/data/grace_partner_crumbs.txt` хранит последние 200 событий плюс строку состояния раз в 10 с. Файл прошлой сессии сохраняется как `grace_partner_crumbs_prev.txt`; прикладывайте его к сообщениям о вылетах.
+- **Проверка установки** (`grace_partner_check.lua`): отдельный скрипт, который на титульном экране показывает окно, если нашлась вторая копия мода, основной скрипт не запустился, версии файлов разные, REFramework устарел или версия игры другая.
+- **Миграция настроек** (`config_version`): когда меняется настройка, старый файл сначала сохраняется как `grace_partner_lmd_before_config_vN.json`.
+- Вторая копия мода в `autorun` теперь ничего не делает, вместо того чтобы создавать второго напарника.
+- В логе REFramework больше нет ошибки `[JSON] Failed to load file` при первом запуске: файл настроек читается, только если он уже есть.
+
 ## [4.3.0] - 2026-12-06
 ### English
 - **Staircase & Ladder Traversal + Stair Animations:**

@@ -14,6 +14,11 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 <a id="english"></a>
 ## English
 
+### Highlights (v4.3.1)
+- **8-Order Command Wheel, Heal Me, Reload Me & Grab Rescue (`v4.3.1`):**
+  - Expanded the Command Wheel to **8 orders** (`Follow`, `Hold`, `Attack`, `Hold/Free Fire`, **`Heal Me`**, **`Reload Me`**, **`Go There`**, **`Guard Area`**) with **30% slow-motion** while open, floor rings/labels for positional orders, right-stick controller selection, **`Heal Me`** (`F9` / `LB+RB` / auto-heal `<= 35%` HP via `HitPoint.recovery`), **`Reload Me`** (`F10` drops matching ammo), and **Grab Rescue** via `GrappleFsmController`.
+- **Clean Footsteps, Fixed Aim/Crouch Detection & Downed Partner Revive (`v4.3.1`):**
+  - Fixed the `"tsk"` footstep noise by triggering steps from the partner's root object based on real walked distance (`0.72 m` walk / `1.05 m` run), fixed `player.aiming` & `player.crouched` detection, added **Limited Ammo mode**, **Strong Enemy tactics** (`>= 4000 HP`), **Enemy attention** levels, **Revive downed partner** (`F`/`E`/`A` 1.2s), **Out-of-view teleports**, crash breadcrumbs (`grace_partner_crumbs.txt`), and an **Install Check** companion script (`grace_partner_check.lua`).
 ### Highlights (v4.3.0)
 - **Stairs, Ladders, Inventory Pause & No-Orbit Polish (`v4.3.0`):**
   - Fixed `0.34 m` shin blockers so partners walk/run cleanly up & down staircases (`5150`/`5155`/`2302` stair animations), added automatic **ladder climbing/descending** (`Gimmick` bank `500`), added **Inventory / Pause Menu freeze** (`Motion.set_Speed(0)`), reduced sliding, and kept partners from revolving behind your back when turning to look at them (**`Stay calm nearby`**).
@@ -50,12 +55,15 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 | Key / Button / Menu | Action |
 |---|---|
 | `Insert` → `Script Generated UI` → `AI Partner: Grace & Leon (Campaign + LMD)` | Open full settings, weapon/costume selectors, stats & LMD launcher |
-| Hold `G` + `1 / 2 / 3 / 4` or `LB + D-Pad` (Controller) | Open HUD Command Wheel & pick order |
+| Hold `G` + `1`–`8`, or hold `LB` + point the right stick and let go (Controller) | 8-order Command Wheel (time slows while it's open): `1` Follow, `2` Hold, `3` Attack, `4` Hold/Free Fire, `5` Heal Me, `6` Reload Me, `7` Go There, `8` Guard Area |
 | `F5` / `F6` / `F7` / `F8` or `LB + D-Up/Down/Right/Left` | Instant orders: `Follow` / `Hold Position` / `Attack Target` / `Hold-Free Fire` |
+| `F9` or `LB + RB` | Heal Me |
+| `F10` | Reload Me (partner drops ammo for the gun in your hands) |
+| Hold `F` / `E` / `A` next to a downed partner | Help them up (Invincible off) |
 
 ### Requirements & Installation
 1. Install **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) in your RE9 root directory.
-2. Download **`Grace_Partner_v4.3.0.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua`).
+2. Download **`Grace_Partner_v4.3.1.zip`** from [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) and extract it into your **Resident Evil Requiem** folder (`<GameFolder>/reframework/autorun/grace_partner_lmd.lua` and `grace_partner_check.lua`).
 
 ---
 
@@ -64,6 +72,11 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 Автономный Lua-мод на базе **REFramework** для **Resident Evil Requiem (RE9)**, добавляющий умного **ИИ-напарника** сразу для всей **Сюжетной кампании** и режима **Leon Must Die (`OneSideL`)**: **Грейс Эшкрофт (`ch0200`)** сражается рядом с Леоном, а **Леон С. Кеннеди (`ch0100`)** прикрывает Грейс — с нативной навигацией по NavMesh RE9, прицелом по костям врага, ближним боем, уклонением с линии огня, личностями ИИ и колесом приказов.
 
+### Основные возможности (v4.3.1)
+- **Колесо на 8 приказов, лечение (Heal Me), выдача патронов (Reload Me) и спасение из захвата (`v4.3.1`):**
+  - Колесо расширено до **8 приказов** (`Follow`, `Hold`, `Attack`, `Hold/Free Fire`, **`Heal Me`**, **`Reload Me`**, **`Go There`**, **`Guard Area`**) с **замедлением времени до 30%** при открытии, кольцами на полу, выбором правым стиком на геймпаде, лечением игрока (`F9` / `LB+RB` / авто-хил при `HP <= 35%`), сбросом патронов под текущее оружие (`F10`) и спасением из захвата (`GrappleFsmController`).
+- **Чистые шаги, детекция прицеливания/приседа, боезапас и подъём упавшего напарника (`v4.3.1`):**
+  - Убран посторонний «tsk» звук (шаги считаются по реальной дистанции и звучат от корня напарника с авто-материалом пола), исправлен баг с `player.aiming`/`crouched`, добавлен режим ограниченных патронов, тактика против боссов (`>= 4000 HP`), уровни внимания врагов, подъём упавшего напарника (`F`/`E`/`A`), телепорт вне кадра, журнал крашей (`grace_partner_crumbs.txt`) и скрипт проверки установки (`grace_partner_check.lua`).
 ### Основные возможности (v4.3.0)
 - **Лестницы, стремянки, пауза в инвентаре и отсутствие кружения за спину (`v4.3.0`):**
   - Исправлена блокировка ступенек и порогов (проходимы до `+0.52 м`) с анимациями подъёма/спуска по ступенькам (`5150`/`5155`/`2302`), добавлен подъём/спуск по стремянкам, заморозка напарника при открытии инвентаря и меню паузы, и защита от «кружения» за спину игрока (`Stay calm nearby`).
@@ -96,7 +109,7 @@ Standalone **REFramework** Lua mod for **Resident Evil Requiem (RE9)** that adds
 
 ### Установка
 1. Установите **[REFramework](https://github.com/praydog/REFramework/releases)** (`dinput8.dll`) в корневую папку игры.
-2. Скачайте **`Grace_Partner_v4.3.0.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua`).
+2. Скачайте **`Grace_Partner_v4.3.1.zip`** со страницы [Releases](https://github.com/haisuts/re9-grace-partner-lmd/releases) и распакуйте в папку с `re9.exe` (`<Папка игры>/reframework/autorun/grace_partner_lmd.lua` и `grace_partner_check.lua`).
 
 ## Contributors & Credits / Авторы и благодарности
 - **Author / Автор:** **[haisuts](https://github.com/haisuts)** — project owner & contributor ([Contributors · haisuts/re9-coop-online](https://github.com/haisuts/re9-coop-online/graphs/contributors))
